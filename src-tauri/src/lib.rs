@@ -1,0 +1,670 @@
+mod auth;
+mod instances;
+mod java;
+mod launch;
+mod loaders;
+mod modrinth;
+mod mojang;
+mod net;
+mod paths;
+mod state;
+mod task;
+mod util;
+
+use instances::Instance;
+use serde::Serialize;
+use state::{AppState, Settings};
+use std::collections::HashMap;
+use tauri::{AppHandle, Manager, State};
+use task::Task;
+use util::err;
+
+type R<T> = Result<T, String>;
+
+// ---- settings ----
+
+#[tauri::command]
+async fn get_settings(st: State<'_, AppState>) -> R<Settings> {
+    Ok(st.settings.read().await.clone())
+}
+
+#[tauri::command]
+async fn set_settings(st: State<'_, AppState>, settings: Settings) -> R<()> {
+    util::write_json(&st.paths.settings_file(), &settings).await.map_err(err)?;
+    *st.settings.write().await = settings;
+    Ok(())
+}
+
+/// Copies a picked image into the data folder, where the webview may load it.
+#[tauri::command]
+async fn set_background_image(st: State<'_, AppState>, path: String) -> R<String> {
+    let src = std::path::PathBuf::from(&path);
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .filter(|e| ["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(&e.as_str()))
+        .ok_or_else(|| "UNSUPPORTED_IMAGE".to_string())?;
+    let dir = st.paths.root.join("backgrounds");
+    tokio::fs::create_dir_all(&dir).await.map_err(err)?;
+    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(e)) = rd.next_entry().await {
+            let _ = tokio::fs::remove_file(e.path()).await;
+        }
+    }
+    let dest = dir.join(format!("custom-{}.{ext}", util::now_ms()));
+    tokio::fs::copy(&src, &dest).await.map_err(err)?;
+    Ok(dest.display().to_string())
+}
+
+const PANORAMA: &str = "minecraft/textures/gui/title/background/panorama_";
+
+/// The six title-screen panorama faces of a version, as the asset files the
+/// game downloaded. Empty when that version or its assets are not downloaded.
+fn version_panorama(paths: &paths::Paths, mc: &str) -> anyhow::Result<Vec<String>> {
+    if mc.is_empty() || mc.contains(['/', '\\']) || mc.contains("..") {
+        return Ok(vec![]);
+    }
+    let Ok(text) = std::fs::read_to_string(paths.version_json(mc)) else { return Ok(vec![]) };
+    let version: serde_json::Value = serde_json::from_str(&text)?;
+    let Some(index_id) = version["assetIndex"]["id"].as_str() else { return Ok(vec![]) };
+    let Ok(text) = std::fs::read_to_string(paths.assets().join("indexes").join(format!("{index_id}.json"))) else {
+        return Ok(vec![]);
+    };
+    let index: serde_json::Value = serde_json::from_str(&text)?;
+    let mut faces = Vec::new();
+    for i in 0..6 {
+        let Some(hash) = index["objects"][format!("{PANORAMA}{i}.png")]["hash"].as_str() else { return Ok(vec![]) };
+        if hash.len() < 2 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(vec![]);
+        }
+        let path = paths.assets().join("objects").join(&hash[..2]).join(hash);
+        if !path.exists() {
+            return Ok(vec![]);
+        }
+        faces.push(path.display().to_string());
+    }
+    Ok(faces)
+}
+
+/// Title-screen panorama of a Minecraft version; without one, of the newest
+/// version that is downloaded.
+#[tauri::command]
+async fn panorama(st: State<'_, AppState>, mc_version: Option<String>) -> R<Vec<String>> {
+    let paths = st.paths.clone();
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<String>> {
+        if let Some(mc) = mc_version {
+            return version_panorama(&paths, &mc);
+        }
+        let mut versions: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(paths.versions())
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let id = e.file_name().to_string_lossy().to_string();
+                        let json = paths.version_json(&id);
+                        Some((json.metadata().ok()?.modified().ok()?, id))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        versions.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, id) in versions {
+            let faces = version_panorama(&paths, &id).unwrap_or_default();
+            if !faces.is_empty() {
+                return Ok(faces);
+            }
+        }
+        Ok(vec![])
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
+/// The default skin Minecraft gives a player without one: the same choice the
+/// game makes from the UUID (`DefaultPlayerSkin`), read from a client jar.
+#[tauri::command]
+async fn default_skin(st: State<'_, AppState>, uuid: String) -> R<Option<String>> {
+    Ok(default_skin_file(&st, &uuid).await.map_err(err)?.map(|(path, _)| path))
+}
+
+#[derive(Serialize)]
+struct Look {
+    skin: Option<String>,
+    slim: bool,
+    cape: Option<String>,
+}
+
+/// Skin and cape files for the 3D view: the profile's own textures for a
+/// Microsoft account, the game's default skin otherwise.
+#[tauri::command]
+async fn account_look(st: State<'_, AppState>, uuid: String) -> R<Look> {
+    if let Ok(Some((skin, slim, cape))) = auth::profile_textures(&st, &uuid).await {
+        if let Ok(skin) = cache_texture(&st, &skin).await {
+            let cape = match cape {
+                Some(c) => cache_texture(&st, &c).await.ok(),
+                None => None,
+            };
+            return Ok(Look { skin: Some(skin), slim, cape });
+        }
+    }
+    let def = default_skin_file(&st, &uuid).await.map_err(err)?;
+    Ok(Look { slim: def.as_ref().is_some_and(|d| d.1), skin: def.map(|d| d.0), cape: None })
+}
+
+/// Downloads a textures.minecraft.net texture once; the URL ends in its hash.
+async fn cache_texture(st: &AppState, url: &str) -> anyhow::Result<String> {
+    let name: String = url.rsplit('/').next().unwrap_or("").chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    anyhow::ensure!(!name.is_empty(), "bad texture url");
+    let out = st.paths.cache().join("skins").join(format!("tex_{name}.png"));
+    if !out.exists() {
+        let bytes = st.http.get(url).send().await?.error_for_status()?.bytes().await?;
+        tokio::fs::create_dir_all(out.parent().unwrap()).await?;
+        let tmp = out.with_extension("part");
+        tokio::fs::write(&tmp, &bytes).await?;
+        tokio::fs::rename(&tmp, &out).await?;
+    }
+    Ok(out.display().to_string())
+}
+
+/// The game's default skin for this UUID, extracted from a client jar: (path, slim).
+async fn default_skin_file(st: &AppState, uuid: &str) -> anyhow::Result<Option<(String, bool)>> {
+    const NAMES: [&str; 9] = ["alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"];
+    let hex: String = uuid.chars().filter(|c| *c != '-').collect();
+    let Ok(v) = u128::from_str_radix(&hex, 16) else { return Ok(None) };
+    let (most, least) = ((v >> 64) as u64 as i64, v as u64 as i64);
+    // java.util.UUID.hashCode
+    let hilo = most ^ least;
+    let hash = ((hilo >> 32) as i32) ^ (hilo as i32);
+    let idx = hash.rem_euclid(18) as usize;
+    let (model, name) = (if idx < 9 { "slim" } else { "wide" }, NAMES[idx % 9]);
+
+    let paths = st.paths.clone();
+    let slim = model == "slim";
+    tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(String, bool)>> {
+        let out = paths.cache().join("skins").join(format!("{model}_{name}.png"));
+        if out.exists() {
+            return Ok(Some((out.display().to_string(), slim)));
+        }
+        let entry = format!("assets/minecraft/textures/entity/player/{model}/{name}.png");
+        let mut jars: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(paths.versions())
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let jar = paths.version_jar(&e.file_name().to_string_lossy());
+                        Some((jar.metadata().ok()?.modified().ok()?, jar))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        jars.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, jar) in jars {
+            let Ok(file) = std::fs::File::open(&jar) else { continue };
+            let Ok(mut zip) = zip::ZipArchive::new(file) else { continue };
+            let Ok(mut src) = zip.by_name(&entry) else { continue };
+            std::fs::create_dir_all(out.parent().unwrap())?;
+            let tmp = out.with_extension("part");
+            std::io::copy(&mut src, &mut std::fs::File::create(&tmp)?)?;
+            std::fs::rename(&tmp, &out)?;
+            return Ok(Some((out.display().to_string(), slim)));
+        }
+        Ok(None)
+    })
+    .await?
+}
+
+#[tauri::command]
+fn data_dir(st: State<'_, AppState>) -> String {
+    st.paths.root.display().to_string()
+}
+
+// ---- versions ----
+
+#[derive(Serialize)]
+struct McVersion {
+    id: String,
+    kind: String,
+    released: String,
+}
+
+#[tauri::command]
+async fn mc_versions(st: State<'_, AppState>) -> R<Vec<McVersion>> {
+    let m = mojang::manifest(&st).await.map_err(err)?;
+    Ok(m.versions
+        .into_iter()
+        .map(|v| McVersion { id: v.id, kind: v.kind, released: v.release_time })
+        .collect())
+}
+
+#[tauri::command]
+async fn loader_versions(st: State<'_, AppState>, loader: String, mc: String) -> R<Vec<loaders::LoaderVersion>> {
+    loaders::list(&st, &loader, &mc).await.map_err(err)
+}
+
+// ---- instances ----
+
+#[tauri::command]
+async fn list_instances(st: State<'_, AppState>) -> R<Vec<Instance>> {
+    instances::list(&st).await.map_err(err)
+}
+
+#[tauri::command]
+async fn create_instance(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    name: String,
+    mc_version: String,
+    loader: String,
+    loader_version: Option<String>,
+) -> R<Instance> {
+    let inst = instances::create(&st, &name, &mc_version, &loader, loader_version)
+        .await
+        .map_err(err)?;
+    spawn_install(app, inst.id.clone());
+    Ok(inst)
+}
+
+/// Downloads everything in the background so the first launch is instant.
+fn spawn_install(app: AppHandle, id: String) {
+    tauri::async_runtime::spawn(async move {
+        let st = app.state::<AppState>();
+        if !st.busy.lock().await.insert(id.clone()) {
+            return;
+        }
+        let task = Task::new(&app, Some(&id), "install");
+        let r = async {
+            let mut inst = instances::get(&st, &id).await?;
+            launch::prepare(&st, &mut inst, None, &task).await
+        }
+        .await;
+        match r {
+            Ok(_) => task.finish(),
+            Err(e) => task.fail(&format!("{e:#}")),
+        }
+        st.busy.lock().await.remove(&id);
+    });
+}
+
+#[tauri::command]
+async fn update_instance(st: State<'_, AppState>, instance: Instance) -> R<()> {
+    let mut current = instances::get(&st, &instance.id).await.map_err(err)?;
+    current.name = instance.name;
+    current.memory_mb = instance.memory_mb;
+    current.java_path = instance.java_path;
+    current.jvm_args = instance.jvm_args;
+    current.width = instance.width;
+    current.height = instance.height;
+    current.group = instance.group;
+    instances::save(&st, &current).await.map_err(err)
+}
+
+#[tauri::command]
+async fn delete_instance(st: State<'_, AppState>, id: String) -> R<()> {
+    if st.running.lock().await.contains_key(&id) {
+        return Err("ALREADY_RUNNING".into());
+    }
+    instances::delete(&st, &id).await.map_err(err)
+}
+
+#[tauri::command]
+fn instance_dir(st: State<'_, AppState>, id: String) -> String {
+    st.paths.game_dir(&id).display().to_string()
+}
+
+/// Newest screenshots first, used as the instance backdrop.
+#[tauri::command]
+async fn instance_screenshots(st: State<'_, AppState>, id: String) -> R<Vec<String>> {
+    let dir = st.paths.game_dir(&id).join("screenshots");
+    let mut shots = Vec::new();
+    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(e)) = rd.next_entry().await {
+            let p = e.path();
+            if p.extension().map(|x| x.eq_ignore_ascii_case("png")).unwrap_or(false) {
+                if let Ok(m) = e.metadata().await.and_then(|m| m.modified()) {
+                    shots.push((m, p));
+                }
+            }
+        }
+    }
+    shots.sort_by(|a, b| b.0.cmp(&a.0));
+    Ok(shots.into_iter().take(12).map(|(_, p)| p.display().to_string()).collect())
+}
+
+#[tauri::command]
+async fn list_content(st: State<'_, AppState>, id: String, kind: String) -> R<Vec<instances::ContentItem>> {
+    // offline or rate limited: still list what is on disk
+    let _ = modrinth::identify(&st, &id, &kind).await;
+    instances::list_content(&st, &id, &kind).await.map_err(err)
+}
+
+#[tauri::command]
+async fn toggle_content(st: State<'_, AppState>, id: String, kind: String, file: String, enabled: bool) -> R<()> {
+    instances::toggle_content(&st, &id, &kind, &file, enabled).await.map_err(err)
+}
+
+#[tauri::command]
+async fn delete_content(st: State<'_, AppState>, id: String, kind: String, file: String) -> R<()> {
+    instances::delete_content(&st, &id, &kind, &file).await.map_err(err)
+}
+
+// ---- running ----
+
+#[tauri::command]
+async fn launch_instance(app: AppHandle, id: String) -> R<()> {
+    launch::launch(app, id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn kill_instance(st: State<'_, AppState>, id: String) -> R<()> {
+    if let Some(game) = st.running.lock().await.get_mut(&id) {
+        if let Some(tx) = game.kill.take() {
+            let _ = tx.send(());
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn running_instances(st: State<'_, AppState>) -> R<Vec<String>> {
+    Ok(st.running.lock().await.keys().cloned().collect())
+}
+
+#[tauri::command]
+fn instance_logs(st: State<'_, AppState>, id: String) -> Vec<String> {
+    st.logs.lock().unwrap().get(&id).map(|b| b.iter().cloned().collect()).unwrap_or_default()
+}
+
+// ---- accounts ----
+
+#[tauri::command]
+async fn list_accounts(st: State<'_, AppState>) -> R<Vec<auth::AccountView>> {
+    Ok(auth::views(&auth::load(&st).await))
+}
+
+#[tauri::command]
+async fn add_offline_account(st: State<'_, AppState>, name: String) -> R<Vec<auth::AccountView>> {
+    let name = name.trim();
+    if !auth::valid_offline_name(name) {
+        return Err("INVALID_NAME".into());
+    }
+    auth::upsert(&st, auth::offline_account(name)).await.map_err(err)?;
+    Ok(auth::views(&auth::load(&st).await))
+}
+
+/// Opens Microsoft's sign-in page in the browser and waits for the redirect.
+#[tauri::command]
+async fn ms_login(app: AppHandle, st: State<'_, AppState>) -> R<Vec<auth::AccountView>> {
+    // own Azure app if one is set, otherwise Microsoft's page with the launcher's public client
+    let own_app = !st.settings.read().await.ms_client_id.trim().is_empty();
+    let acc = if own_app { auth::browser_login(&st).await } else { auth::live_login(&app, &st).await }.map_err(err)?;
+    auth::upsert(&st, acc).await.map_err(err)?;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+    Ok(auth::views(&auth::load(&st).await))
+}
+
+#[tauri::command]
+fn ms_login_cancel(st: State<'_, AppState>) {
+    st.login_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn set_active_account(st: State<'_, AppState>, uuid: String) -> R<Vec<auth::AccountView>> {
+    let _g = st.accounts_lock.lock().await;
+    let mut store = auth::load(&st).await;
+    if store.accounts.iter().any(|a| a.uuid == uuid) {
+        store.active = Some(uuid);
+        auth::save(&st, &store).await.map_err(err)?;
+    }
+    Ok(auth::views(&store))
+}
+
+#[tauri::command]
+async fn remove_account(st: State<'_, AppState>, uuid: String) -> R<Vec<auth::AccountView>> {
+    let _g = st.accounts_lock.lock().await;
+    let mut store = auth::load(&st).await;
+    store.accounts.retain(|a| a.uuid != uuid);
+    if store.active.as_deref() == Some(&uuid) {
+        store.active = store.accounts.first().map(|a| a.uuid.clone());
+    }
+    auth::save(&st, &store).await.map_err(err)?;
+    Ok(auth::views(&store))
+}
+
+// ---- Modrinth ----
+
+#[tauri::command]
+async fn mr_search(
+    st: State<'_, AppState>,
+    query: String,
+    project_type: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+    offset: u32,
+    sort: String,
+) -> R<serde_json::Value> {
+    modrinth::search(&st, &query, &project_type, game_version.as_deref(), loader.as_deref(), offset, &sort)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn mr_install(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    instance_id: String,
+    project_id: String,
+    project_type: String,
+    title: String,
+) -> R<Vec<String>> {
+    let task = Task::new(&app, Some(&instance_id), &format!("content:{title}"));
+    match modrinth::install(&st, &instance_id, &project_id, &project_type, &task).await {
+        Ok(v) => {
+            task.finish();
+            Ok(v)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+async fn mr_install_modpack(app: AppHandle, st: State<'_, AppState>, project_id: String, title: String) -> R<Instance> {
+    let task = Task::new(&app, None, &format!("modpack:{title}"));
+    match modrinth::install_modpack(&st, &project_id, &task).await {
+        Ok(inst) => {
+            task.finish();
+            spawn_install(app.clone(), inst.id.clone());
+            Ok(inst)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+async fn import_mrpack(app: AppHandle, st: State<'_, AppState>, path: String) -> R<Instance> {
+    let task = Task::new(&app, None, "modpack:import");
+    match modrinth::install_mrpack(&st, std::path::Path::new(&path), None, None, None, &task).await {
+        Ok(inst) => {
+            task.finish();
+            spawn_install(app.clone(), inst.id.clone());
+            Ok(inst)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+// ---- instance management ----
+
+#[tauri::command]
+async fn duplicate_instance(app: AppHandle, st: State<'_, AppState>, id: String, name: String) -> R<Instance> {
+    let task = Task::new(&app, Some(&id), "duplicate");
+    match instances::duplicate(&st, &id, &name, |d, t| task.progress(d, t)).await {
+        Ok(inst) => {
+            task.finish();
+            Ok(inst)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+async fn change_instance_version(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    id: String,
+    mc_version: String,
+    loader: String,
+    loader_version: Option<String>,
+) -> R<Instance> {
+    if st.running.lock().await.contains_key(&id) {
+        return Err("ALREADY_RUNNING".into());
+    }
+    if st.busy.lock().await.contains(&id) {
+        return Err("BUSY".into());
+    }
+    let inst = instances::change_version(&st, &id, &mc_version, &loader, loader_version)
+        .await
+        .map_err(err)?;
+    spawn_install(app, id);
+    Ok(inst)
+}
+
+#[tauri::command]
+async fn export_mrpack(app: AppHandle, st: State<'_, AppState>, id: String, path: String) -> R<()> {
+    let task = Task::new(&app, Some(&id), "export");
+    match modrinth::export_mrpack(&st, &id, std::path::PathBuf::from(path), &task).await {
+        Ok(()) => {
+            task.finish();
+            Ok(())
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+async fn check_updates(st: State<'_, AppState>, id: String, kind: String) -> R<Vec<modrinth::Update>> {
+    modrinth::check_updates(&st, &id, &kind).await.map_err(err)
+}
+
+#[tauri::command]
+async fn update_content(app: AppHandle, st: State<'_, AppState>, id: String, kind: String, files: Vec<String>) -> R<u32> {
+    let task = Task::new(&app, Some(&id), "update");
+    match modrinth::update(&st, &id, &kind, files, &task).await {
+        Ok(n) => {
+            task.finish();
+            Ok(n)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+async fn list_worlds(st: State<'_, AppState>, id: String) -> R<Vec<instances::World>> {
+    instances::list_worlds(&st, &id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn delete_world(st: State<'_, AppState>, id: String, folder: String) -> R<()> {
+    if st.running.lock().await.contains_key(&id) {
+        return Err("ALREADY_RUNNING".into());
+    }
+    instances::delete_world(&st, &id, &folder).await.map_err(err)
+}
+
+#[tauri::command]
+async fn add_files(st: State<'_, AppState>, id: String, paths: Vec<String>) -> R<Vec<String>> {
+    let kinds = instances::add_files(&st, &id, paths).await.map_err(err)?;
+    for k in ["mods", "resourcepacks", "shaderpacks"] {
+        if kinds.iter().any(|x| x == k) {
+            let _ = modrinth::identify(&st, &id, k).await;
+        }
+    }
+    Ok(kinds)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let paths = paths::Paths::new();
+    let settings: Settings = std::fs::read(paths.settings_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let state = AppState {
+        paths,
+        http: net::client(),
+        settings: tokio::sync::RwLock::new(settings),
+        running: Default::default(),
+        busy: Default::default(),
+        logs: std::sync::Mutex::new(HashMap::new()),
+        login_cancel: Default::default(),
+        accounts_lock: Default::default(),
+    };
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            set_settings,
+            data_dir,
+            mc_versions,
+            loader_versions,
+            list_instances,
+            create_instance,
+            update_instance,
+            delete_instance,
+            instance_dir,
+            instance_screenshots,
+            list_content,
+            toggle_content,
+            delete_content,
+            launch_instance,
+            kill_instance,
+            running_instances,
+            instance_logs,
+            list_accounts,
+            add_offline_account,
+            ms_login,
+            ms_login_cancel,
+            set_active_account,
+            remove_account,
+            mr_search,
+            mr_install,
+            mr_install_modpack,
+            import_mrpack,
+            duplicate_instance,
+            change_instance_version,
+            export_mrpack,
+            check_updates,
+            update_content,
+            list_worlds,
+            delete_world,
+            add_files,
+            set_background_image,
+            panorama,
+            default_skin,
+            account_look,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

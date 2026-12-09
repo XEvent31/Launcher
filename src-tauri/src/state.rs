@@ -1,0 +1,71 @@
+use crate::paths::Paths;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::AtomicBool;
+use tokio::sync::{Mutex, RwLock};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub language: String,
+    pub ms_client_id: String,
+    pub memory_mb: u32,
+    pub jvm_args: String,
+    pub concurrency: usize,
+    pub width: u32,
+    pub height: u32,
+    pub show_snapshots: bool,
+    pub curseforge_key: String,
+    /// Home backdrop for every instance: panorama, screenshot, plain or custom.
+    pub background: String,
+    pub background_image: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: "tr".into(),
+            ms_client_id: String::new(),
+            memory_mb: 4096,
+            jvm_args: String::new(),
+            concurrency: 32,
+            width: 1280,
+            height: 720,
+            show_snapshots: false,
+            curseforge_key: String::new(),
+            background: "panorama".into(),
+            background_image: None,
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub struct RunningGame {
+    pub pid: u32,
+    pub kill: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+pub struct AppState {
+    pub paths: Paths,
+    pub http: reqwest::Client,
+    pub settings: RwLock<Settings>,
+    pub running: Mutex<HashMap<String, RunningGame>>,
+    /// Instances with an install or launch in progress.
+    pub busy: Mutex<std::collections::HashSet<String>>,
+    pub logs: std::sync::Mutex<HashMap<String, VecDeque<String>>>,
+    pub login_cancel: AtomicBool,
+    pub accounts_lock: Mutex<()>,
+}
+
+pub const LOG_LINES: usize = 5000;
+
+impl AppState {
+    pub fn push_log(&self, instance: &str, line: String) {
+        let mut logs = self.logs.lock().unwrap();
+        let buf = logs.entry(instance.to_string()).or_default();
+        if buf.len() >= LOG_LINES {
+            buf.pop_front();
+        }
+        buf.push_back(line);
+    }
+}

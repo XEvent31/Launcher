@@ -1,0 +1,479 @@
+import { ArrowUpCircle, Copy, FileDown, FolderOpen, Package, Plus, RefreshCw, Search, Trash2, Layers } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { openPath } from "@tauri-apps/plugin-opener";
+import { save } from "@tauri-apps/plugin-dialog";
+import { api, type ContentItem, type ContentKind, type Instance, type Update, type World } from "../lib/api";
+import { useApp } from "../lib/app";
+import { formatBytes, formatRelative, useT } from "../lib/i18n";
+import { NewInstance } from "./NewInstance";
+import { Segmented, Switch, VersionTag } from "./ui";
+
+export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: ContentKind) => void }) {
+  const { fail, contentRev, toast } = useApp();
+  const t = useT();
+  const [kind, setKind] = useState<ContentKind>(inst.loader === "vanilla" ? "resourcepack" : "mod");
+  const [items, setItems] = useState<ContentItem[] | null>(null);
+  const [q, setQ] = useState("");
+  const [updates, setUpdates] = useState<Map<string, Update> | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [updating, setUpdating] = useState(false);
+
+  const load = useCallback(() => {
+    api.listContent(inst.id, kind).then(setItems).catch(fail);
+  }, [inst.id, kind, fail]);
+  useEffect(load, [load, contentRev]);
+  useEffect(() => setUpdates(null), [inst.id, kind, inst.mcVersion, inst.loader]);
+
+  const shown = useMemo(
+    () =>
+      (items ?? []).filter((i) => ((i.meta?.title ?? "") + i.file).toLowerCase().includes(q.toLowerCase())),
+    [items, q],
+  );
+  const kindLabel = kind === "mod" ? t("kind.mods") : kind === "resourcepack" ? t("kind.resourcepacks") : t("kind.shaders");
+
+  const check = async () => {
+    setChecking(true);
+    try {
+      const list = await api.checkUpdates(inst.id, kind);
+      setUpdates(new Map(list.map((u) => [u.file, u])));
+      if (!list.length) toast("ok", t("instance.upToDate"));
+    } catch (e) {
+      fail(e);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const update = async (files: string[]) => {
+    setUpdating(true);
+    try {
+      const n = await api.updateContent(inst.id, kind, files);
+      toast("ok", t("instance.updated", { n }));
+      setUpdates((prev) => {
+        if (!prev) return prev;
+        const next = new Map(prev);
+        if (files.length) files.forEach((f) => next.delete(f));
+        else next.clear();
+        return next;
+      });
+      load();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setUpdating(false);
+    }
+  };
+
+  const fileKey = (f: string) => f.replace(/\.disabled$/, "");
+  const pending = updates?.size ?? 0;
+
+  return (
+    <>
+      <div className="subbar">
+        <Segmented
+          value={kind}
+          onChange={(k) => {
+            setItems(null);
+            setKind(k);
+          }}
+          options={[
+            { value: "mod", label: t("kind.mod"), disabled: inst.loader === "vanilla" },
+            { value: "resourcepack", label: t("kind.resourcepack") },
+            { value: "shader", label: t("kind.shader") },
+          ]}
+        />
+        {items && items.length > 0 && <span className="tag muted">{t("instance.files", { n: items.length })}</span>}
+        <span style={{ flex: 1 }} />
+        {items && items.length > 6 && (
+          <div className="search" style={{ width: 220 }}>
+            <Search size={16} strokeWidth={1.5} />
+            <input className="input" placeholder={t("discover.search")} value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+        )}
+        {pending > 0 ? (
+          <button className="btn" disabled={updating} onClick={() => update([])}>
+            <ArrowUpCircle size={16} strokeWidth={1.5} />
+            {t("instance.updateAll", { n: pending })}
+          </button>
+        ) : (
+          items &&
+          items.length > 0 && (
+            <button className="btn" disabled={checking} onClick={check}>
+              <RefreshCw size={16} strokeWidth={1.5} />
+              {checking ? t("instance.checking") : t("instance.checkUpdates")}
+            </button>
+          )
+        )}
+        <button className="btn" onClick={() => onAdd(kind)}>
+          <Plus size={16} strokeWidth={1.5} />
+          {t("instance.addContent")}
+        </button>
+      </div>
+      {inst.loader === "vanilla" && kind === "mod" ? (
+        <div className="note">{t("instance.vanillaNoMods")}</div>
+      ) : items && items.length === 0 ? (
+        <div className="note">{t("instance.noContent", { kind: kindLabel })}</div>
+      ) : (
+        <div className="list">
+          {shown.map((item) => {
+            const known = !!item.meta?.projectId;
+            const upd = updates?.get(fileKey(item.file));
+            return (
+              <div key={item.file} className={`list-row ${item.enabled ? "" : "off"}`}>
+                {item.meta?.iconUrl ? (
+                  <img className="thumb" src={item.meta.iconUrl} alt="" loading="lazy" />
+                ) : (
+                  <div className="thumb">
+                    <Package size={16} strokeWidth={1.5} />
+                  </div>
+                )}
+                <div className="row-main">
+                  <span className="row-title">{known ? item.meta!.title : fileKey(item.file)}</span>
+                  <span className="row-sub">
+                    {upd ? (
+                      <span className="mono">
+                        {upd.from} <span className="upd">→ {upd.to}</span>
+                      </span>
+                    ) : known ? (
+                      <span className="mono">{item.meta!.versionNumber} · </span>
+                    ) : null}
+                    {!upd && (known ? item.file : t("instance.unknown"))}
+                  </span>
+                </div>
+                <div className="row-side">
+                  {upd && (
+                    <button className="btn sm" disabled={updating} onClick={() => update([fileKey(item.file)])}>
+                      {t("instance.update")}
+                    </button>
+                  )}
+                  <span className="tag muted">{formatBytes(item.size)}</span>
+                  <Switch
+                    on={item.enabled}
+                    label={item.file}
+                    onChange={(v) => api.toggleContent(inst.id, kind, item.file, v).then(load).catch(fail)}
+                  />
+                  <button
+                    className="btn ghost icon sm"
+                    aria-label={t("delete")}
+                    onClick={() => api.deleteContent(inst.id, kind, item.file).then(load).catch(fail)}
+                  >
+                    <Trash2 size={16} strokeWidth={1.5} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function WorldsTab({ inst }: { inst: Instance }) {
+  const { fail, running } = useApp();
+  const t = useT();
+  const [worlds, setWorlds] = useState<World[] | null>(null);
+  const [armed, setArmed] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api.worlds(inst.id).then(setWorlds).catch(fail);
+  }, [inst.id, fail]);
+  useEffect(load, [load, running]);
+
+  if (worlds && worlds.length === 0) return <div className="note">{t("instance.noWorlds")}</div>;
+  return (
+    <div className="list">
+      {(worlds ?? []).map((w) => (
+        <div key={w.folder} className="list-row world">
+          {w.icon ? (
+            <img className="thumb world-icon" src={convertFileSrc(w.icon)} alt="" />
+          ) : (
+            <div className="thumb world-icon">
+              <Layers size={18} strokeWidth={1.5} />
+            </div>
+          )}
+          <div className="row-main">
+            <span className="row-title">{w.name}</span>
+            <span className="row-sub">
+              <span className="mono">{w.folder}</span> · {formatRelative(t.lang, w.lastPlayed)}
+            </span>
+          </div>
+          <div className="row-side">
+            <button
+              className="btn ghost icon sm"
+              aria-label={t("open.folder")}
+              onClick={async () => openPath(`${await api.instanceDir(inst.id)}\\saves\\${w.folder}`)}
+            >
+              <FolderOpen size={16} strokeWidth={1.5} />
+            </button>
+            <button
+              className={`btn sm ${armed === w.folder ? "danger armed" : "ghost icon"}`}
+              onBlur={() => setArmed(null)}
+              onClick={async () => {
+                if (armed !== w.folder) return setArmed(w.folder);
+                try {
+                  await api.deleteWorld(inst.id, w.folder);
+                  setArmed(null);
+                  load();
+                } catch (e) {
+                  fail(e);
+                }
+              }}
+            >
+              <Trash2 size={16} strokeWidth={1.5} />
+              {armed === w.folder ? t("instance.confirmDelete") : null}
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function lineClass(l: string) {
+  if (l.startsWith("[tezgah]")) return "meta";
+  if (/\/(ERROR|FATAL)\]|Exception|^\s+at /.test(l)) return "error";
+  if (/\/WARN\]/.test(l)) return "warn";
+  return "";
+}
+
+export function LogTab({ inst }: { inst: Instance }) {
+  const t = useT();
+  const [lines, setLines] = useState<string[]>([]);
+  const [q, setQ] = useState("");
+  const [copied, setCopied] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  useEffect(() => {
+    let alive = true;
+    api.logs(inst.id).then((l) => alive && setLines(l));
+    const un = listen<{ instance: string; lines: string[] }>("game-log", (e) => {
+      if (e.payload.instance !== inst.id) return;
+      setLines((prev) => {
+        const next = prev.concat(e.payload.lines);
+        return next.length > 5000 ? next.slice(next.length - 5000) : next;
+      });
+    });
+    const unStart = listen<string>("game-start", (e) => e.payload === inst.id && api.logs(inst.id).then(setLines));
+    return () => {
+      alive = false;
+      un.then((f) => f());
+      unStart.then((f) => f());
+    };
+  }, [inst.id]);
+
+  useEffect(() => {
+    if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [lines]);
+
+  const shown = q ? lines.filter((l) => l.toLowerCase().includes(q.toLowerCase())) : lines;
+
+  return (
+    <>
+      <div className="subbar">
+        <div className="search" style={{ width: 280 }}>
+          <Search size={16} strokeWidth={1.5} />
+          <input className="input" placeholder={t("instance.logFilter")} value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+        <span style={{ flex: 1 }} />
+        <button
+          className="btn"
+          disabled={!lines.length}
+          onClick={() => {
+            navigator.clipboard.writeText(lines.join("\n"));
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          }}
+        >
+          <Copy size={16} strokeWidth={1.5} />
+          {copied ? t("copied") : t("copy")}
+        </button>
+      </div>
+      <div
+        className="console"
+        ref={box}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+      >
+        {shown.length === 0 ? (
+          <span className="meta">{t("instance.logEmpty")}</span>
+        ) : (
+          shown.map((l, i) => (
+            <div key={i} className={lineClass(l)}>
+              {l}
+            </div>
+          ))
+        )}
+      </div>
+    </>
+  );
+}
+
+export function SettingsTab({ inst }: { inst: Instance }) {
+  const { settings, refreshInstances, fail, go, toast, select } = useApp();
+  const t = useT();
+  const [draft, setDraft] = useState<Instance>(inst);
+  const [armed, setArmed] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [working, setWorking] = useState(false);
+  useEffect(() => setDraft(inst), [inst]);
+  const set = <K extends keyof Instance>(k: K, v: Instance[K]) => setDraft((d) => ({ ...d, [k]: v }));
+  const memory = draft.memoryMb ?? settings.memoryMb;
+  const dirty = JSON.stringify(draft) !== JSON.stringify(inst);
+
+  const saveDraft = async () => {
+    try {
+      await api.updateInstance(draft);
+      await refreshInstances();
+      toast("ok", t("saved"));
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const duplicate = async () => {
+    setWorking(true);
+    try {
+      const copy = await api.duplicate(inst.id, t("instance.duplicateName", { name: inst.name }));
+      await refreshInstances();
+      toast("ok", t("instance.duplicated", { name: copy.name }));
+      select(copy.id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const exportPack = async () => {
+    const path = await save({
+      defaultPath: `${inst.name.replace(/[\\/:*?"<>|]/g, "")}.mrpack`,
+      filters: [{ name: "Modrinth", extensions: ["mrpack"] }],
+    });
+    if (!path) return;
+    setWorking(true);
+    try {
+      await api.exportMrpack(inst.id, path);
+      toast("ok", t("instance.exported"));
+    } catch (e) {
+      fail(e);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <div className="form">
+      <span className="field-label">{t("instance.version")}</span>
+      <div className="control">
+        <div className="row">
+          <span className="tag" style={{ fontSize: 13, color: "var(--fg-1)", flex: 1 }}>
+            <VersionTag inst={inst} />
+          </span>
+          <button className="btn" onClick={() => setEditing(true)}>
+            {t("instance.changeVersion")}
+          </button>
+        </div>
+        <span className="hint">{t("instance.versionHint")}</span>
+      </div>
+
+      <span className="field-label">{t("instance.name")}</span>
+      <div className="control">
+        <input className="input" value={draft.name} onChange={(e) => set("name", e.target.value)} />
+      </div>
+
+      <span className="field-label">{t("instance.memory")}</span>
+      <div className="control">
+        <div className="range">
+          <input
+            type="range"
+            min={1024}
+            max={16384}
+            step={512}
+            value={memory}
+            onChange={(e) => set("memoryMb", Number(e.target.value))}
+          />
+          <input
+            className="input mono"
+            value={memory}
+            onChange={(e) => set("memoryMb", Number(e.target.value.replace(/\D/g, "")) || null)}
+          />
+        </div>
+        <span className="hint">{t("instance.memoryHint", { v: `${settings.memoryMb} MB` })}</span>
+      </div>
+
+      <span className="field-label">{t("instance.resolution")}</span>
+      <div className="control">
+        <div className="row">
+          <input className="input mono" style={{ width: 96 }} placeholder={String(settings.width)} value={draft.width ?? ""}
+            onChange={(e) => set("width", Number(e.target.value.replace(/\D/g, "")) || null)} />
+          <span className="muted">×</span>
+          <input className="input mono" style={{ width: 96 }} placeholder={String(settings.height)} value={draft.height ?? ""}
+            onChange={(e) => set("height", Number(e.target.value.replace(/\D/g, "")) || null)} />
+        </div>
+      </div>
+
+      <span className="field-label">{t("instance.java")}</span>
+      <div className="control">
+        <input className="input mono" value={draft.javaPath ?? ""} placeholder={"C:\\Program Files\\Java\\bin\\javaw.exe"}
+          onChange={(e) => set("javaPath", e.target.value || null)} />
+        <span className="hint">{t("instance.javaHint")}</span>
+      </div>
+
+      <span className="field-label">{t("instance.jvmArgs")}</span>
+      <div className="control">
+        <textarea className="input" rows={3} value={draft.jvmArgs ?? ""} placeholder={settings.jvmArgs || "-XX:+UseG1GC"}
+          onChange={(e) => set("jvmArgs", e.target.value || null)} />
+      </div>
+
+      <span />
+      <div className="row">
+        <button className="btn primary" disabled={!dirty} onClick={saveDraft}>{t("save")}</button>
+      </div>
+
+      <span className="field-label">{t("instance.manage")}</span>
+      <div className="control">
+        <div className="row">
+          <button className="btn" disabled={working} onClick={duplicate}>
+            <Copy size={16} strokeWidth={1.5} />
+            {t("instance.duplicate")}
+          </button>
+          <button className="btn" disabled={working} onClick={exportPack}>
+            <FileDown size={16} strokeWidth={1.5} />
+            {t("instance.export")}
+          </button>
+        </div>
+        <span className="hint">{t("instance.manageHint")}</span>
+      </div>
+
+      <span className="field-label" style={{ color: "var(--neg)" }}>{t("instance.danger")}</span>
+      <div className="control">
+        <span className="hint">{t("instance.dangerBody")}</span>
+        <div>
+          <button
+            className={`btn danger ${armed ? "armed" : ""}`}
+            onBlur={() => setArmed(false)}
+            onClick={async () => {
+              if (!armed) return setArmed(true);
+              try {
+                await api.deleteInstance(inst.id);
+                go({ name: "home" });
+                await refreshInstances();
+              } catch (e) {
+                fail(e);
+              }
+            }}
+          >
+            <Trash2 size={16} strokeWidth={1.5} />
+            {armed ? t("instance.confirmDelete") : t("delete")}
+          </button>
+        </div>
+      </div>
+      {editing && <NewInstance edit={inst} onClose={() => setEditing(false)} />}
+    </div>
+  );
+}

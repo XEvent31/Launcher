@@ -1,0 +1,39 @@
+import { createContext, useContext } from "react";
+import type { Account, ContentKind, Instance, Settings, TaskEvent } from "./api";
+
+export type Route =
+  | { name: "home" }
+  | { name: "discover"; target?: string; kind?: ContentKind | "modpack" }
+  | { name: "settings" };
+
+export interface AppCtx {
+  instances: Instance[];
+  refreshInstances: () => Promise<void>;
+  selected: string | null;
+  select: (id: string) => void;
+  accounts: Account[];
+  setAccounts: (a: Account[]) => void;
+  settings: Settings;
+  saveSettings: (s: Settings) => Promise<void>;
+  tasks: TaskEvent[];
+  dismissTask: (id: string) => void;
+  running: Set<string>;
+  route: Route;
+  go: (r: Route) => void;
+  toast: (kind: "ok" | "error", text: string) => void;
+  fail: (e: unknown) => void;
+  openNew: () => void;
+  openAccounts: () => void;
+  /** bumps whenever installed content may have changed */
+  contentRev: number;
+  bumpContent: () => void;
+  play: (id: string) => void;
+}
+
+export const AppContext = createContext<AppCtx>(null as unknown as AppCtx);
+export const useApp = () => useContext(AppContext);
+
+/** The install or launch running for an instance, shown in its Play bar. */
+export function instanceTask(tasks: TaskEvent[], id: string): TaskEvent | undefined {
+  return tasks.find((t) => t.instance === id && t.state === "running" && (t.title === "launch" || t.title === "install"));
+}

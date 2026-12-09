@@ -1,0 +1,368 @@
+use crate::auth::Account;
+use crate::instances::{self, Instance};
+use crate::java;
+use crate::loaders;
+use crate::mojang::{self, Arg, Features, OneOrMany};
+use crate::net::{self, Dl};
+use crate::state::{AppState, RunningGame};
+use crate::task::Task;
+use crate::util::now_ms;
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncBufReadExt, BufReader};
+
+pub struct Prepared {
+    pub java: PathBuf,
+    pub args: Vec<String>,
+    pub game_dir: PathBuf,
+}
+
+/// Downloads and installs everything an instance needs. With an account it also
+/// builds the command line.
+pub async fn prepare(st: &AppState, inst: &mut Instance, account: Option<&Account>, task: &Task) -> Result<Prepared> {
+    task.stage("meta");
+    let mc = inst.mc_version.clone();
+    let vanilla = mojang::ensure_version_json(st, &mc).await?;
+
+    let version_id = if inst.loader == "vanilla" {
+        mc.clone()
+    } else {
+        match &inst.version_id {
+            Some(id) if st.paths.version_json(id).exists() => id.clone(),
+            _ => {
+                let lv = match &inst.loader_version {
+                    Some(v) => v.clone(),
+                    None => {
+                        let list = loaders::list(st, &inst.loader, &mc).await?;
+                        let pick = list.iter().find(|l| l.stable).or(list.first()).context("NO_LOADER_VERSION")?;
+                        pick.version.clone()
+                    }
+                };
+                task.stage("loader");
+                let id = loaders::install(st, &inst.loader, &mc, &lv, |d, t| task.progress(d, t)).await?;
+                inst.loader_version = Some(lv);
+                inst.version_id = Some(id.clone());
+                instances::save(st, inst).await?;
+                id
+            }
+        }
+    };
+
+    let v = mojang::resolve(st, &version_id).await?;
+    let settings = st.settings.read().await.clone();
+
+    task.stage("java");
+    let java = match inst.java_path.as_deref().filter(|p| !p.trim().is_empty()) {
+        Some(p) => {
+            let p = PathBuf::from(p);
+            if !p.exists() {
+                bail!("JAVA_MISSING");
+            }
+            p
+        }
+        None => {
+            let rt = java::runtime_for_version(st, &v, |d, t| task.progress(d, t)).await?;
+            java::game_java(&rt)
+        }
+    };
+
+    task.stage("libraries");
+    let feats = Features { custom_resolution: true };
+    let plan = mojang::plan_libraries(&v, &st.paths.libraries(), &feats);
+    let mut dls = plan.downloads.clone();
+    if let Some(client) = vanilla.downloads.as_ref().and_then(|d| d.get("client")) {
+        dls.push(Dl { url: client.url.clone(), path: st.paths.version_jar(&mc), sha1: client.sha1.clone(), size: client.size });
+    }
+    let log_cfg = v.logging.as_ref().and_then(|l| l.client.as_ref()).map(|c| {
+        let path = st.paths.assets().join("log_configs").join(&c.file.id);
+        dls.push(Dl { url: c.file.url.clone(), path: path.clone(), sha1: c.file.sha1.clone(), size: c.file.size });
+        (c.argument.clone(), path)
+    });
+    net::fetch_all(&st.http, dls, settings.concurrency, |d, t| task.progress(d, t)).await?;
+
+    // Loader profiles launch from a jar named after themselves, like the official launcher.
+    let client_jar = st.paths.version_jar(&v.id);
+    if v.id != mc && !client_jar.exists() {
+        tokio::fs::create_dir_all(client_jar.parent().unwrap()).await?;
+        tokio::fs::copy(st.paths.version_jar(&mc), &client_jar).await?;
+    }
+
+    task.stage("assets");
+    let game_dir = st.paths.game_dir(&inst.id);
+    tokio::fs::create_dir_all(&game_dir).await?;
+    let assets = mojang::ensure_assets(st, &v, &game_dir, |d, t| task.progress(d, t)).await?;
+
+    task.stage("natives");
+    let natives_dir = st.paths.natives().join(&v.id);
+    if !plan.natives.is_empty() && !natives_dir.exists() {
+        let jars = plan.natives.clone();
+        let dest = natives_dir.clone();
+        tokio::task::spawn_blocking(move || mojang::extract_natives(&jars, &dest)).await??;
+    }
+    tokio::fs::create_dir_all(&natives_dir).await?;
+
+    let Some(acc) = account else {
+        return Ok(Prepared { java, args: vec![], game_dir });
+    };
+
+    let mut classpath: Vec<String> = plan.classpath.iter().map(|p| p.display().to_string()).collect();
+    classpath.push(client_jar.display().to_string());
+    let sep = if cfg!(windows) { ";" } else { ":" };
+
+    let width = inst.width.unwrap_or(settings.width).to_string();
+    let height = inst.height.unwrap_or(settings.height).to_string();
+    let assets_root = st.paths.assets().display().to_string();
+    let game_assets = assets.legacy_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| assets_root.clone());
+    let user_type = if acc.kind == "msa" { "msa" } else { "legacy" };
+    let vars: HashMap<&str, String> = HashMap::from([
+        ("auth_player_name", acc.name.clone()),
+        ("version_name", v.id.clone()),
+        ("game_directory", game_dir.display().to_string()),
+        ("assets_root", assets_root.clone()),
+        ("game_assets", game_assets),
+        ("assets_index_name", assets.index_id.clone()),
+        ("auth_uuid", acc.uuid.clone()),
+        ("auth_access_token", acc.access_token.clone()),
+        ("auth_session", acc.access_token.clone()),
+        ("auth_xuid", acc.xuid.clone().unwrap_or_else(|| "0".into())),
+        ("clientid", settings.ms_client_id.clone()),
+        ("user_type", user_type.into()),
+        ("user_properties", "{}".into()),
+        ("version_type", v.kind.clone().unwrap_or_else(|| "release".into())),
+        ("natives_directory", natives_dir.display().to_string()),
+        ("launcher_name", "tezgah".into()),
+        ("launcher_version", env!("CARGO_PKG_VERSION").into()),
+        ("classpath", classpath.join(sep)),
+        ("classpath_separator", sep.into()),
+        ("library_directory", st.paths.libraries().display().to_string()),
+        ("resolution_width", width.clone()),
+        ("resolution_height", height.clone()),
+    ]);
+    let subst = |s: &str| -> String {
+        let mut out = s.to_string();
+        while let Some(start) = out.find("${") {
+            let Some(end) = out[start..].find('}') else { break };
+            let key = &out[start + 2..start + end];
+            let val = vars.get(key).cloned().unwrap_or_default();
+            out.replace_range(start..start + end + 1, &val);
+        }
+        out
+    };
+    let expand = |list: &[Arg], out: &mut Vec<String>| {
+        for a in list {
+            match a {
+                Arg::Plain(s) => out.push(subst(s)),
+                Arg::Ruled { rules, value } => {
+                    if mojang::rules_allow(&Some(rules.clone()), &feats) {
+                        match value {
+                            OneOrMany::One(s) => out.push(subst(s)),
+                            OneOrMany::Many(v) => out.extend(v.iter().map(|s| subst(s))),
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    let memory = inst.memory_mb.unwrap_or(settings.memory_mb).max(512);
+    let mut args = vec![format!("-Xmx{memory}M"), format!("-Xms{}M", memory.min(1024))];
+    let extra = inst.jvm_args.clone().filter(|s| !s.trim().is_empty()).unwrap_or(settings.jvm_args.clone());
+    args.extend(extra.split_whitespace().map(str::to_string));
+    if let Some((arg, path)) = &log_cfg {
+        args.push(arg.replace("${path}", &path.display().to_string()));
+    }
+    let has_modern = v.arguments.as_ref().map(|a| !a.jvm.is_empty()).unwrap_or(false);
+    if has_modern {
+        expand(&v.arguments.as_ref().unwrap().jvm, &mut args);
+    } else {
+        args.push(subst("-Djava.library.path=${natives_directory}"));
+        args.push("-cp".into());
+        args.push(vars["classpath"].clone());
+    }
+    args.push(v.main_class.clone().context("version has no main class")?);
+    let modern_game = v.arguments.as_ref().map(|a| !a.game.is_empty()).unwrap_or(false);
+    if modern_game {
+        expand(&v.arguments.as_ref().unwrap().game, &mut args);
+    } else if let Some(legacy) = &v.minecraft_arguments {
+        args.extend(legacy.split_whitespace().map(subst));
+        args.extend(["--width".into(), width, "--height".into(), height]);
+    }
+    Ok(Prepared { java, args, game_dir })
+}
+
+#[derive(Serialize, Clone)]
+struct LogEvent<'a> {
+    instance: &'a str,
+    lines: Vec<String>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ExitEvent {
+    pub instance: String,
+    pub code: Option<i32>,
+}
+
+/// Minecraft's log4j config prints XML events to stdout; turn them back into lines.
+#[derive(Default)]
+struct LogParser {
+    buf: Option<String>,
+}
+
+fn attr(s: &str, name: &str) -> Option<String> {
+    let key = format!("{name}=\"");
+    let start = s.find(&key)? + key.len();
+    let end = s[start..].find('"')? + start;
+    Some(s[start..end].to_string())
+}
+
+fn cdata(s: &str, tag: &str) -> Option<String> {
+    let open = format!("<log4j:{tag}><![CDATA[");
+    let start = s.find(&open)? + open.len();
+    let end = s[start..].find("]]>")? + start;
+    Some(s[start..end].to_string())
+}
+
+impl LogParser {
+    fn feed(&mut self, line: &str) -> Vec<String> {
+        let t = line.trim_start();
+        if self.buf.is_none() && !t.starts_with("<log4j:Event") {
+            return vec![line.to_string()];
+        }
+        let buf = self.buf.get_or_insert_with(String::new);
+        buf.push_str(line);
+        buf.push('\n');
+        if !t.contains("</log4j:Event>") {
+            return vec![];
+        }
+        let ev = self.buf.take().unwrap();
+        let level = attr(&ev, "level").unwrap_or_else(|| "INFO".into());
+        let thread = attr(&ev, "thread").unwrap_or_default();
+        let time = attr(&ev, "timestamp")
+            .and_then(|t| t.parse::<i64>().ok())
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|d| d.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        let msg = cdata(&ev, "Message").unwrap_or_default();
+        for (i, l) in msg.lines().enumerate() {
+            if i == 0 {
+                out.push(format!("[{time}] [{thread}/{level}]: {l}"));
+            } else {
+                out.push(l.to_string());
+            }
+        }
+        if let Some(th) = cdata(&ev, "Throwable") {
+            out.extend(th.lines().map(str::to_string));
+        }
+        out
+    }
+}
+
+pub async fn launch(app: AppHandle, instance_id: String) -> Result<()> {
+    let st = app.state::<AppState>();
+    if st.running.lock().await.contains_key(&instance_id) {
+        bail!("ALREADY_RUNNING");
+    }
+    if !st.busy.lock().await.insert(instance_id.clone()) {
+        bail!("BUSY");
+    }
+    let result = launch_inner(&app, &st, &instance_id).await;
+    st.busy.lock().await.remove(&instance_id);
+    result
+}
+
+async fn launch_inner(app: &AppHandle, st: &AppState, instance_id: &str) -> Result<()> {
+    let task = Task::new(app, Some(instance_id), "launch");
+    let run = async {
+        let store = crate::auth::load(st).await;
+        let active = store.active.clone().context("NO_ACCOUNT")?;
+        let account = crate::auth::ready_account(st, &active).await?;
+        let mut inst = instances::get(st, instance_id).await?;
+        let prepared = prepare(st, &mut inst, Some(&account), &task).await?;
+        task.stage("start");
+        spawn_game(app.clone(), inst, prepared, &account).await
+    };
+    match run.await {
+        Ok(()) => {
+            task.finish();
+            Ok(())
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(e)
+        }
+    }
+}
+
+async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Account) -> Result<()> {
+    let st = app.state::<AppState>();
+    let id = inst.id.clone();
+    {
+        st.logs.lock().unwrap().remove(&id);
+        let shown: Vec<String> = p
+            .args
+            .iter()
+            .map(|a| if a == &account.access_token && a.len() > 4 { "********".into() } else { a.clone() })
+            .collect();
+        st.push_log(&id, format!("[tezgah] {} {}", p.java.display(), shown.join(" ")));
+    }
+    let mut cmd = tokio::process::Command::new(&p.java);
+    cmd.args(&p.args)
+        .current_dir(&p.game_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let mut child = cmd.spawn().context("start Java")?;
+    let pid = child.id().unwrap_or(0);
+    let (kill_tx, kill_rx) = tokio::sync::oneshot::channel();
+    st.running.lock().await.insert(id.clone(), RunningGame { pid, kill: Some(kill_tx) });
+    let _ = app.emit("game-start", &id);
+
+    for (stream, is_err) in [
+        (child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), false),
+        (child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), true),
+    ] {
+        let Some(stream) = stream else { continue };
+        let app = app.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stream).split(b'\n');
+            let mut parser = LogParser::default();
+            while let Ok(Some(raw)) = reader.next_segment().await {
+                let line = String::from_utf8_lossy(&raw).trim_end_matches('\r').to_string();
+                let lines = if is_err { vec![line] } else { parser.feed(&line) };
+                if lines.is_empty() {
+                    continue;
+                }
+                let st = app.state::<AppState>();
+                for l in &lines {
+                    st.push_log(&id, l.clone());
+                }
+                let _ = app.emit("game-log", LogEvent { instance: &id, lines });
+            }
+        });
+    }
+
+    let started = std::time::Instant::now();
+    tokio::spawn(async move {
+        let status = tokio::select! {
+            s = child.wait() => s.ok(),
+            _ = kill_rx => { let _ = child.kill().await; child.wait().await.ok() }
+        };
+        let st = app.state::<AppState>();
+        st.running.lock().await.remove(&id);
+        if let Ok(mut i) = instances::get(&st, &id).await {
+            i.play_time += started.elapsed().as_secs();
+            i.last_played = Some(now_ms());
+            let _ = instances::save(&st, &i).await;
+        }
+        let _ = app.emit("game-exit", ExitEvent { instance: id, code: status.and_then(|s| s.code()) });
+    });
+    Ok(())
+}
