@@ -1,10 +1,13 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ArrowLeft, Check, FileUp, Plus, Shirt, Trash2, User } from "lucide-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { ArrowLeft, Check, FileUp, Plus, RotateCw, Shirt, Trash2, User } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api, errorCode, type Account, type Look } from "../lib/api";
 import { useApp } from "../lib/app";
+import { dropClaim } from "../lib/drop";
 import { errorText, useT } from "../lib/i18n";
+import type { StageTurn } from "./SkinStage";
 import { Avatar, Segmented } from "./ui";
 
 // three.js is large: load the 3D view only when the menu shows it
@@ -28,13 +31,13 @@ const looks = new Map<string, Look>();
 const loading = new Map<string, Promise<void>>();
 /** Bumped by a save: answers to requests made before it are out of date. */
 const generation = new Map<string, number>();
-/** Who to tell when an account's look changes. */
-const watchers = new Set<(uuid: string, look: Look) => void>();
+/** Where each account's load stands: "failed" when Minecraft's servers did not answer. */
+const lookStatus = new Map<string, "loading" | "ready" | "failed">();
+/** Who to tell when an account's look or its status changes. */
+const watchers = new Set<(uuid: string) => void>();
 
-function putLook(uuid: string, look: Look, gen: number) {
-  if ((generation.get(uuid) ?? 0) !== gen) return;
-  looks.set(uuid, look);
-  for (const w of watchers) w(uuid, look);
+function tell(uuid: string) {
+  for (const w of watchers) w(uuid);
 }
 
 /**
@@ -44,16 +47,27 @@ function putLook(uuid: string, look: Look, gen: number) {
 function loadLook(uuid: string) {
   if (loading.has(uuid)) return;
   const gen = generation.get(uuid) ?? 0;
-  const job = api
-    .accountLook(uuid)
-    .then(async (l) => {
-      putLook(uuid, l, gen);
-      if (l.cached) putLook(uuid, await api.accountLook(uuid, true), gen);
-    })
-    .catch(() => {})
-    .finally(() => {
-      if (loading.get(uuid) === job) loading.delete(uuid);
-    });
+  const current = () => (generation.get(uuid) ?? 0) === gen;
+  const put = (l: Look) => {
+    if (!current()) return;
+    looks.set(uuid, l);
+    tell(uuid);
+  };
+  lookStatus.set(uuid, "loading");
+  tell(uuid);
+  const job = (async () => {
+    try {
+      const l = await api.accountLook(uuid);
+      put(l);
+      if (l.cached) put(await api.accountLook(uuid, true));
+      if (current()) lookStatus.set(uuid, "ready");
+    } catch {
+      if (current()) lookStatus.set(uuid, "failed");
+    }
+    tell(uuid);
+  })().finally(() => {
+    if (loading.get(uuid) === job) loading.delete(uuid);
+  });
   loading.set(uuid, job);
 }
 
@@ -61,6 +75,18 @@ function loadLook(uuid: string) {
 function forgetLoads(uuid: string) {
   generation.set(uuid, (generation.get(uuid) ?? 0) + 1);
   loading.delete(uuid);
+  lookStatus.set(uuid, "ready");
+}
+
+/** A skin's face with its hat layer, for the recent skins. */
+function SkinFace({ file }: { file: string }) {
+  const bg = `url("${convertFileSrc(file)}")`;
+  return (
+    <span className="skin-face">
+      <i style={{ backgroundImage: bg }} />
+      <i className="hat" style={{ backgroundImage: bg }} />
+    </span>
+  );
 }
 
 /** A cape's front, cut from its texture. */
@@ -88,23 +114,63 @@ function Wardrobe({ account, look, onSaved, onCancel }: {
   const [cape, setCape] = useState<string | null>(startCape);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [turn, setTurn] = useState<StageTurn>({ to: "front", n: 0 });
+  const [dropping, setDropping] = useState(false);
 
   const capeFile = msa ? look.capes.find((c) => c.id === cape)?.file ?? null : cape;
   const skinChanged = skin !== null || slim !== look.slim;
   const capeChanged = cape !== startCape;
 
-  const choose = async (kind: "skin" | "cape") => {
+  // the model shows the side being changed: the front for a skin, the back for a cape
+  const face = (to: StageTurn["to"]) => setTurn((p) => ({ to, n: p.n + 1 }));
+  const wearSkin = (file: string, isSlim: boolean | null) => {
+    setSkin(file);
+    if (isSlim !== null) setSlim(isSlim);
+    face("front");
+  };
+  const wearCape = (c: string | null) => {
+    setCape(c);
+    face("back");
+  };
+
+  const take = async (path: string, kind: "skin" | "cape") => {
     setError(null);
-    const path = await open({ multiple: false, filters: [{ name: "PNG", extensions: ["png"] }] });
-    if (typeof path !== "string") return;
     try {
-      const file = await api.pickTexture(path, kind);
-      if (kind === "skin") setSkin(file);
-      else setCape(file);
+      const picked = await api.pickTexture(path, kind);
+      if (kind === "skin") wearSkin(picked.file, picked.slim);
+      else wearCape(picked.file);
     } catch (e) {
       setError(errorText(t.lang, errorCode(e)));
     }
   };
+
+  const choose = async (kind: "skin" | "cape") => {
+    const path = await open({ multiple: false, filters: [{ name: "PNG", extensions: ["png"] }] });
+    if (typeof path === "string") take(path, kind);
+  };
+
+  // a PNG dropped on the window becomes the skin, while the editor is open
+  const busy = useRef(saving);
+  busy.current = saving;
+  useEffect(() => {
+    dropClaim.active = true;
+    const un = getCurrentWebview().onDragDropEvent((e) => {
+      const p = e.payload;
+      if (p.type === "enter" || p.type === "over") setDropping(!busy.current);
+      else if (p.type === "leave") setDropping(false);
+      else if (p.type === "drop") {
+        setDropping(false);
+        const png = p.paths.find((f) => f.toLowerCase().endsWith(".png"));
+        if (busy.current) return;
+        if (png) take(png, "skin");
+        else setError(errorText(t.lang, "SKIN_INVALID"));
+      }
+    });
+    return () => {
+      dropClaim.active = false;
+      un.then((f) => f());
+    };
+  }, []);
 
   const save = async () => {
     setSaving(true);
@@ -132,10 +198,11 @@ function Wardrobe({ account, look, onSaved, onCancel }: {
         <b>{t("look.title")}</b>
       </div>
 
-      <div className="acc-stage">
+      <div className={`acc-stage ${dropping ? "drop" : ""}`}>
         <Suspense fallback={<div style={{ height: 300 }} />}>
-          <SkinStage look={{ skin: skin ?? look.skin, slim, cape: capeFile }} label={account.name} width={334} height={300} />
+          <SkinStage look={{ skin: skin ?? look.skin, slim, cape: capeFile }} label={account.name} width={334} height={300} turn={turn} />
         </Suspense>
+        {dropping && <span className="acc-stage-drop">{t("look.drop")}</span>}
       </div>
 
       <div className="look-part">
@@ -151,9 +218,21 @@ function Wardrobe({ account, look, onSaved, onCancel }: {
               { value: "classic", label: t("look.classic") },
               { value: "slim", label: t("look.slim") },
             ]}
-            onChange={(v) => setSlim(v === "slim")}
+            onChange={(v) => {
+              setSlim(v === "slim");
+              face("front");
+            }}
           />
         </div>
+        {look.recent.length > 0 && (
+          <div className="skin-recent" aria-label={t("look.recent")}>
+            {look.recent.map((r) => (
+              <button key={r.file} className={`skin-tile ${skin === r.file ? "on" : ""}`} onClick={() => wearSkin(r.file, r.slim)}>
+                <SkinFace file={r.file} />
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="look-part">
@@ -161,12 +240,12 @@ function Wardrobe({ account, look, onSaved, onCancel }: {
         {msa ? (
           look.capes.length ? (
             <div className="cape-grid">
-              <button className={`cape-tile ${cape === null ? "on" : ""}`} onClick={() => setCape(null)}>
+              <button className={`cape-tile ${cape === null ? "on" : ""}`} onClick={() => wearCape(null)}>
                 {t("look.noCape")}
               </button>
               {look.capes.map((c) => (
                 <button key={c.id} className={`cape-tile ${cape === c.id ? "on" : ""}`} title={c.alias}
-                  aria-label={c.alias} onClick={() => setCape(c.id)}>
+                  aria-label={c.alias} onClick={() => wearCape(c.id)}>
                   <CapeFace file={c.file} />
                 </button>
               ))}
@@ -186,7 +265,7 @@ function Wardrobe({ account, look, onSaved, onCancel }: {
               {t("look.pick")}
             </button>
             {cape && (
-              <button className="btn sm ghost" onClick={() => setCape(null)}>
+              <button className="btn sm ghost" onClick={() => wearCape(null)}>
                 {t("remove")}
               </button>
             )}
@@ -220,14 +299,19 @@ export function Accounts({ onClose }: { onClose: () => void }) {
   const [adding, setAdding] = useState(false);
   const showAdd = adding || !active;
   const [look, setLook] = useState<Look | null>(null);
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     setEditing(false);
     if (!active) return setLook(null);
     const uuid = active.uuid;
-    setLook(looks.get(uuid) ?? null);
-    const watch = (u: string, l: Look) => u === uuid && setLook(l);
+    const sync = () => {
+      setLook(looks.get(uuid) ?? null);
+      setStatus(lookStatus.get(uuid) ?? "loading");
+    };
+    sync();
+    const watch = (u: string) => u === uuid && sync();
     watchers.add(watch);
     loadLook(uuid);
     return () => {
@@ -299,11 +383,22 @@ export function Accounts({ onClose }: { onClose: () => void }) {
             <Suspense fallback={<div style={{ height: 300 }} />}>
               <SkinStage look={look} label={active.name} width={334} height={300} />
             </Suspense>
-            {/* the editor starts from the real profile, not the last known look */}
-            <button className="btn sm acc-stage-edit" disabled={!look || look.cached} onClick={() => setEditing(true)}>
-              <Shirt size={16} strokeWidth={1.5} />
-              {t("look.edit")}
-            </button>
+            {/* the profile is still on its way: the editor starts from the real one, not the last known */}
+            {status === "loading" && <span className="acc-stage-load" />}
+            {status === "failed" ? (
+              <div className="acc-stage-note">
+                <span>{t("look.unreachable")}</span>
+                <button className="btn sm" onClick={() => loadLook(active.uuid)}>
+                  <RotateCw size={16} strokeWidth={1.5} />
+                  {t("look.retry")}
+                </button>
+              </div>
+            ) : (
+              <button className="btn sm acc-stage-edit" disabled={!look || look.cached} onClick={() => setEditing(true)}>
+                <Shirt size={16} strokeWidth={1.5} />
+                {t("look.edit")}
+              </button>
+            )}
           </div>
           <div className="acc-list">
             {accounts.map((a) => (

@@ -5,6 +5,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { api, type Instance } from "../lib/api";
 import { instanceTask, useApp } from "../lib/app";
+import { dropClaim } from "../lib/drop";
 import { formatPlayTime, useT } from "../lib/i18n";
 import { stageText, taskTitle } from "../lib/tasks";
 import { ContentTab, LogTab, SettingsTab, WorldsTab } from "./Panels";
@@ -79,6 +80,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
   useEffect(() => {
     const un = getCurrentWebview().onDragDropEvent(async (e) => {
       const h = handlers.current;
+      if (dropClaim.active) return setDragging(false);
       if (e.payload.type === "enter") setDragging(true);
       else if (e.payload.type === "leave") setDragging(false);
       else if (e.payload.type === "drop") {

@@ -63,6 +63,8 @@ export interface Look {
   capes: Cape[];
   /** the last known look, served at once: a fresh one may differ */
   cached: boolean;
+  /** skins the account wore before, newest first */
+  recent: { file: string; slim: boolean }[];
 }
 
 export interface McVersion {
@@ -169,7 +171,9 @@ export const api = {
   msLogin: () => invoke<Account[]>("ms_login"),
   msCancel: () => invoke<void>("ms_login_cancel"),
   accountLook: (uuid: string, fresh = false) => invoke<Look>("account_look", { uuid, fresh }),
-  pickTexture: (path: string, kind: "skin" | "cape") => invoke<string>("pick_texture", { path, kind }),
+  /** checks a picked PNG and copies it for the preview; `slim` tells a skin's arm model */
+  pickTexture: (path: string, kind: "skin" | "cape") =>
+    invoke<{ file: string; slim: boolean | null }>("pick_texture", { path, kind }),
   saveLook: (uuid: string, skin: string | null, slim: boolean, setCape: boolean, cape: string | null) =>
     invoke<{ accounts: Account[]; look: Look | null }>("save_look", { uuid, skin, slim, setCape, cape }),
   setActive: (uuid: string) => invoke<Account[]>("set_active_account", { uuid }),

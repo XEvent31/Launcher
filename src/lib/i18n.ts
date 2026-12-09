@@ -165,6 +165,10 @@ const tr = {
   "look.msNote": "Kaydedince Minecraft profilin değişir: oyunda ve sunucularda yeni görünümün görünür.",
   "look.offNote": "Çevrimdışı hesapta skin ve pelerin sadece Tezgah'ta görünür, oyun bunları yüklemez.",
   "look.saving": "Kaydediliyor",
+  "look.recent": "Son kullanılan skin'ler",
+  "look.drop": "Skin olarak bırak",
+  "look.unreachable": "Minecraft'a ulaşılamadı",
+  "look.retry": "Tekrar dene",
 
   "settings.title": "Ayarlar",
   "settings.general": "Genel",
@@ -389,6 +393,10 @@ const en: Dict = {
   "look.msNote": "Saving changes your Minecraft profile: the game and servers show your new look.",
   "look.offNote": "On an offline account the skin and cape show only in Tezgah; the game does not load them.",
   "look.saving": "Saving",
+  "look.recent": "Recent skins",
+  "look.drop": "Drop to use as skin",
+  "look.unreachable": "Couldn't reach Minecraft",
+  "look.retry": "Try again",
 
   "settings.title": "Settings",
   "settings.general": "General",

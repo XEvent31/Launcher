@@ -7,6 +7,7 @@ mod modrinth;
 mod mojang;
 mod net;
 mod paths;
+mod skins;
 mod state;
 mod task;
 mod util;
@@ -149,6 +150,9 @@ struct Look {
     /// served from the last known look: a fresh one may differ
     #[serde(default)]
     cached: bool,
+    /// skins the account wore before, newest first
+    #[serde(default)]
+    recent: Vec<skins::RecentSkin>,
 }
 
 fn existing(p: Option<String>) -> Option<String> {
@@ -210,7 +214,7 @@ async fn account_look(st: State<'_, AppState>, uuid: String, fresh: Option<bool>
 /// Minecraft's servers just sent back, so it need not be asked for again.
 async fn read_look(st: &AppState, uuid: &str, known: Option<auth::Textures>) -> R<(Look, bool)> {
     let acc = auth::find(st, uuid).await.map_err(err)?;
-    let mut look = Look { skin: None, slim: false, cape: None, cape_id: None, capes: vec![], cached: false };
+    let mut look = Look { skin: None, slim: false, cape: None, cape_id: None, capes: vec![], cached: false, recent: vec![] };
     let mut sure = true;
     if acc.kind == "msa" {
         let profile = match known {
@@ -252,6 +256,12 @@ async fn read_look(st: &AppState, uuid: &str, known: Option<auth::Textures>) -> 
             look.slim = acc.local_slim;
         }
     }
+    // the account's own skin goes to the front of its recent skins
+    let mut wearing = None;
+    if let (Some(file), true) = (&look.skin, sure) {
+        wearing = skins::wear(st, uuid, file, look.slim).await.ok();
+    }
+    look.recent = skins::recent(st, uuid, wearing.as_deref()).await;
     if look.skin.is_none() {
         if let Some((file, slim)) = default_skin_file(st, uuid).await.map_err(err)? {
             look.skin = Some(file);
@@ -289,9 +299,17 @@ async fn read_cape(path: &str) -> R<Vec<u8>> {
 
 /// Checks a picked skin or cape PNG and copies it where the 3D view may load
 /// it, so the new look shows before it is saved.
+#[derive(Serialize)]
+struct Picked {
+    file: String,
+    /// for a skin: whether it is drawn for the slim arms
+    slim: Option<bool>,
+}
+
 #[tauri::command]
-async fn pick_texture(st: State<'_, AppState>, path: String, kind: String) -> R<String> {
+async fn pick_texture(st: State<'_, AppState>, path: String, kind: String) -> R<Picked> {
     let bytes = if kind == "cape" { read_cape(&path).await? } else { read_skin(&path).await? };
+    let slim = if kind == "cape" { None } else { skins::is_slim(&bytes) };
     let dir = st.paths.cache().join("skins");
     tokio::fs::create_dir_all(&dir).await.map_err(err)?;
     // only the latest pick of each kind is kept
@@ -305,7 +323,7 @@ async fn pick_texture(st: State<'_, AppState>, path: String, kind: String) -> R<
     }
     let out = dir.join(format!("pick_{kind}_{}.png", util::now_ms()));
     tokio::fs::write(&out, bytes).await.map_err(err)?;
-    Ok(out.display().to_string())
+    Ok(Picked { file: out.display().to_string(), slim })
 }
 
 /// Saves a new look. A Microsoft account's skin and cape change on its
@@ -336,7 +354,7 @@ async fn save_look(
             profile = Some(auth::set_cape(&st, &uuid, cape.as_deref()).await.map_err(err)?);
         }
     } else {
-        let dir = st.paths.root.join("skins").join(uuid.replace('-', ""));
+        let dir = skins::account_dir(&st, &uuid);
         tokio::fs::create_dir_all(&dir).await.map_err(err)?;
         let stamp = util::now_ms();
         let mut new_skin = None;
@@ -359,13 +377,15 @@ async fn save_look(
             });
         }
         auth::set_local_look(&st, &uuid, new_skin, new_cape).await.map_err(err)?;
-        // remove the files the account no longer wears
+        // remove the skin and cape files the account no longer wears (recent skins are copies)
         let acc = auth::find(&st, &uuid).await.map_err(err)?;
         let keep = [acc.local_skin, acc.local_cape];
         if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
             while let Ok(Some(e)) = rd.next_entry().await {
                 let p = e.path().display().to_string();
-                if !keep.iter().any(|k| k.as_deref() == Some(p.as_str())) {
+                let name = e.file_name().to_string_lossy().to_string();
+                let worn = name.starts_with("skin-") || name.starts_with("cape-");
+                if worn && !keep.iter().any(|k| k.as_deref() == Some(p.as_str())) {
                     let _ = tokio::fs::remove_file(e.path()).await;
                 }
             }
