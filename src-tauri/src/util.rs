@@ -15,9 +15,25 @@ pub async fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    let tmp = path.with_extension("json.tmp");
-    tokio::fs::write(&tmp, serde_json::to_vec_pretty(value)?).await?;
-    tokio::fs::rename(&tmp, path).await?;
+    write_atomic(path, &serde_json::to_vec_pretty(value)?).await
+}
+
+/// Writes a file through a temp file of its own, so writers running at the
+/// same time never share one, and readers never see half a file.
+pub async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
+    tokio::fs::write(&tmp, bytes).await?;
+    // Windows refuses to replace a file another process holds open: try again once
+    if tokio::fs::rename(&tmp, path).await.is_err() {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        if let Err(e) = tokio::fs::rename(&tmp, path).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e.into());
+        }
+    }
     Ok(())
 }
 

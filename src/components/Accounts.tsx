@@ -22,6 +22,47 @@ function MicrosoftLogo({ size = 16 }: { size?: number }) {
   );
 }
 
+/** Looks already shown in this session, so switching accounts swaps the model at once. */
+const looks = new Map<string, Look>();
+/** Loads under way, one per account: a second ask joins the first. */
+const loading = new Map<string, Promise<void>>();
+/** Bumped by a save: answers to requests made before it are out of date. */
+const generation = new Map<string, number>();
+/** Who to tell when an account's look changes. */
+const watchers = new Set<(uuid: string, look: Look) => void>();
+
+function putLook(uuid: string, look: Look, gen: number) {
+  if ((generation.get(uuid) ?? 0) !== gen) return;
+  looks.set(uuid, look);
+  for (const w of watchers) w(uuid, look);
+}
+
+/**
+ * Loads the account's look: the last known one from disk right away, then the
+ * fresh profile once Minecraft's servers answer. Watchers hear each step.
+ */
+function loadLook(uuid: string) {
+  if (loading.has(uuid)) return;
+  const gen = generation.get(uuid) ?? 0;
+  const job = api
+    .accountLook(uuid)
+    .then(async (l) => {
+      putLook(uuid, l, gen);
+      if (l.cached) putLook(uuid, await api.accountLook(uuid, true), gen);
+    })
+    .catch(() => {})
+    .finally(() => {
+      if (loading.get(uuid) === job) loading.delete(uuid);
+    });
+  loading.set(uuid, job);
+}
+
+/** Drops whatever is loading for the account: a save is about to change its look. */
+function forgetLoads(uuid: string) {
+  generation.set(uuid, (generation.get(uuid) ?? 0) + 1);
+  loading.delete(uuid);
+}
+
 /** A cape's front, cut from its texture. */
 function CapeFace({ file }: { file: string }) {
   return <i className="cape-face" style={{ backgroundImage: `url("${convertFileSrc(file)}")` }} />;
@@ -35,7 +76,7 @@ function CapeFace({ file }: { file: string }) {
 function Wardrobe({ account, look, onSaved, onCancel }: {
   account: Account;
   look: Look;
-  onSaved: (accounts: Account[], look: Look | null) => void;
+  onSaved: (accounts: Account[], look: Look) => void;
   onCancel: () => void;
 }) {
   const t = useT();
@@ -69,9 +110,13 @@ function Wardrobe({ account, look, onSaved, onCancel }: {
     setSaving(true);
     setError(null);
     try {
+      forgetLoads(account.uuid);
       // a model change alone uploads the current skin again with the new model
-      const accounts = await api.saveLook(account.uuid, skinChanged ? skin ?? look.skin : null, slim, capeChanged, cape);
-      onSaved(accounts, await api.accountLook(account.uuid).catch(() => null));
+      const saved = await api.saveLook(account.uuid, skinChanged ? skin ?? look.skin : null, slim, capeChanged, cape);
+      // when the servers' answer could not be read back, show what was saved
+      const now = saved.look ?? { ...look, skin: skin ?? look.skin, slim, cape: capeFile, capeId: msa ? cape : null, cached: false };
+      looks.set(account.uuid, now);
+      onSaved(saved.accounts, now);
     } catch (e) {
       setError(errorText(t.lang, errorCode(e)));
       setSaving(false);
@@ -178,15 +223,22 @@ export function Accounts({ onClose }: { onClose: () => void }) {
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
-    setLook(null);
     setEditing(false);
-    if (!active) return;
-    let alive = true;
-    api.accountLook(active.uuid).then((l) => alive && setLook(l)).catch(() => {});
+    if (!active) return setLook(null);
+    const uuid = active.uuid;
+    setLook(looks.get(uuid) ?? null);
+    const watch = (u: string, l: Look) => u === uuid && setLook(l);
+    watchers.add(watch);
+    loadLook(uuid);
     return () => {
-      alive = false;
+      watchers.delete(watch);
     };
   }, [active?.uuid]);
+
+  // the other accounts' looks load in the background, ready for a switch
+  useEffect(() => {
+    for (const a of accounts) if (!a.active && !looks.has(a.uuid)) loadLook(a.uuid);
+  }, [accounts.length]);
 
   const close = () => {
     if (waiting) api.msCancel();
@@ -228,12 +280,14 @@ export function Accounts({ onClose }: { onClose: () => void }) {
       <div className="acc-pop" role="dialog" aria-label={t("accounts.title")} onMouseDown={(e) => e.stopPropagation()}>
         {!showAdd && editing && look && (
           <Wardrobe
+            // a different look starts the editor over, so its choices never mix two looks
+            key={`${look.skin}|${look.slim}|${look.capeId ?? look.cape}`}
             account={active}
             look={look}
             onCancel={() => setEditing(false)}
-            onSaved={(accs, fresh) => {
+            onSaved={(accs, saved) => {
               setAccounts(accs);
-              if (fresh) setLook(fresh);
+              setLook(saved);
               setEditing(false);
             }}
           />
@@ -245,7 +299,8 @@ export function Accounts({ onClose }: { onClose: () => void }) {
             <Suspense fallback={<div style={{ height: 300 }} />}>
               <SkinStage look={look} label={active.name} width={334} height={300} />
             </Suspense>
-            <button className="btn sm acc-stage-edit" disabled={!look} onClick={() => setEditing(true)}>
+            {/* the editor starts from the real profile, not the last known look */}
+            <button className="btn sm acc-stage-edit" disabled={!look || look.cached} onClick={() => setEditing(true)}>
               <Shirt size={16} strokeWidth={1.5} />
               {t("look.edit")}
             </button>

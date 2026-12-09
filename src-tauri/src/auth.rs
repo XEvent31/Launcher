@@ -227,7 +227,7 @@ pub struct Textures {
     pub capes: Vec<CapeInfo>,
 }
 
-fn textures_of(p: &Value) -> Textures {
+pub fn textures_of(p: &Value) -> Textures {
     let skin = p["skins"]
         .as_array()
         .and_then(|s| s.iter().find(|k| k["state"] == "ACTIVE"))
@@ -275,7 +275,8 @@ async fn services_answer(resp: reqwest::Response) -> Result<Value> {
 }
 
 /// Uploads a skin to the Microsoft account: the game shows it everywhere.
-pub async fn upload_skin(st: &AppState, uuid: &str, png: Vec<u8>, slim: bool) -> Result<()> {
+/// Returns the profile as the servers now have it.
+pub async fn upload_skin(st: &AppState, uuid: &str, png: Vec<u8>, slim: bool) -> Result<Value> {
     let acc = ready_account(st, uuid).await?;
     let part = reqwest::multipart::Part::bytes(png).file_name("skin.png").mime_str("image/png")?;
     let form = reqwest::multipart::Form::new()
@@ -292,19 +293,19 @@ pub async fn upload_skin(st: &AppState, uuid: &str, png: Vec<u8>, slim: bool) ->
         }
         save(st, &store).await?;
     }
-    Ok(())
+    Ok(p)
 }
 
-/// Shows one of the account's own capes in game, or none.
-pub async fn set_cape(st: &AppState, uuid: &str, cape_id: Option<&str>) -> Result<()> {
+/// Shows one of the account's own capes in game, or none. Returns the
+/// profile as the servers now have it.
+pub async fn set_cape(st: &AppState, uuid: &str, cape_id: Option<&str>) -> Result<Value> {
     let acc = ready_account(st, uuid).await?;
     let url = format!("{PROFILE_URL}/capes/active");
     let req = match cape_id {
         Some(id) => st.http.put(url).json(&json!({ "capeId": id })),
         None => st.http.delete(url),
     };
-    services_answer(req.bearer_auth(&acc.access_token).send().await?).await?;
-    Ok(())
+    services_answer(req.bearer_auth(&acc.access_token).send().await?).await
 }
 
 /// Stores an offline account's skin and cape files with the account.
@@ -328,14 +329,18 @@ pub async fn find(st: &AppState, uuid: &str) -> Result<Account> {
 
 /// Returns a usable account, refreshing a Microsoft session that is about to expire.
 pub async fn ready_account(st: &AppState, uuid: &str) -> Result<Account> {
-    let store = load(st).await;
-    let acc = store
-        .accounts
-        .iter()
-        .find(|a| a.uuid == uuid)
-        .cloned()
-        .ok_or_else(|| anyhow!("NO_ACCOUNT"))?;
-    if acc.kind != "msa" || acc.expires_at > now_ms() + 5 * 60 * 1000 {
+    let usable = |a: &Account| a.kind != "msa" || a.expires_at > now_ms() + 5 * 60 * 1000;
+    let acc = find(st, uuid).await?;
+    if usable(&acc) {
+        return Ok(acc);
+    }
+    // One refresh at a time. Microsoft replaces the refresh token on each use,
+    // so a second refresh with the old one would fail; a caller that waited
+    // here finds the session already renewed.
+    static REFRESH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _r = REFRESH.lock().await;
+    let acc = find(st, uuid).await?;
+    if usable(&acc) {
         return Ok(acc);
     }
     let refresh = acc.refresh_token.clone().ok_or_else(|| anyhow!("RELOGIN"))?;
@@ -362,7 +367,15 @@ pub async fn ready_account(st: &AppState, uuid: &str) -> Result<Account> {
     };
     let new_refresh = resp["refresh_token"].as_str().map(str::to_string).or(Some(refresh));
     let fresh = minecraft_login(st, ms_access, new_refresh, acc.live).await?;
-    upsert(st, fresh.clone()).await?;
+    // swap the session in place: a refresh must not change the active account
+    let _g = st.accounts_lock.lock().await;
+    let mut store = load(st).await;
+    // an account removed while its session was renewed stays removed
+    let Some(a) = store.accounts.iter_mut().find(|a| a.uuid == fresh.uuid) else {
+        bail!("NO_ACCOUNT");
+    };
+    *a = fresh.clone();
+    save(st, &store).await?;
     Ok(fresh)
 }
 

@@ -61,6 +61,8 @@ export interface Look {
   capeId: string | null;
   /** every cape a Microsoft account owns */
   capes: Cape[];
+  /** the last known look, served at once: a fresh one may differ */
+  cached: boolean;
 }
 
 export interface McVersion {
@@ -166,10 +168,10 @@ export const api = {
   addOffline: (name: string) => invoke<Account[]>("add_offline_account", { name }),
   msLogin: () => invoke<Account[]>("ms_login"),
   msCancel: () => invoke<void>("ms_login_cancel"),
-  accountLook: (uuid: string) => invoke<Look>("account_look", { uuid }),
+  accountLook: (uuid: string, fresh = false) => invoke<Look>("account_look", { uuid, fresh }),
   pickTexture: (path: string, kind: "skin" | "cape") => invoke<string>("pick_texture", { path, kind }),
   saveLook: (uuid: string, skin: string | null, slim: boolean, setCape: boolean, cape: string | null) =>
-    invoke<Account[]>("save_look", { uuid, skin, slim, setCape, cape }),
+    invoke<{ accounts: Account[]; look: Look | null }>("save_look", { uuid, skin, slim, setCape, cape }),
   setActive: (uuid: string) => invoke<Account[]>("set_active_account", { uuid }),
   removeAccount: (uuid: string) => invoke<Account[]>("remove_account", { uuid }),
 

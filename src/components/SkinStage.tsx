@@ -32,7 +32,9 @@ export function SkinStage({ look, label, width, height }: { look: StageLook | nu
 
   useEffect(() => {
     const v = viewer.current;
-    if (!v || !look?.skin) return;
+    if (!v) return;
+    // nothing known yet: fade the previous account's model out instead of showing it
+    if (!look?.skin) return setReady(false);
     let alive = true;
     (async () => {
       await v.loadSkin(convertFileSrc(look.skin!), { model: look.slim ? "slim" : "default" });

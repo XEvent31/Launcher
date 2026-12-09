@@ -128,7 +128,7 @@ async fn default_skin(st: State<'_, AppState>, uuid: String) -> R<Option<String>
     Ok(default_skin_file(&st, &uuid).await.map_err(err)?.map(|(path, _)| path))
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct CapeView {
     id: String,
@@ -136,7 +136,7 @@ struct CapeView {
     file: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct Look {
     skin: Option<String>,
@@ -146,34 +146,103 @@ struct Look {
     cape_id: Option<String>,
     /// every cape a Microsoft account owns
     capes: Vec<CapeView>,
+    /// served from the last known look: a fresh one may differ
+    #[serde(default)]
+    cached: bool,
 }
 
 fn existing(p: Option<String>) -> Option<String> {
     p.filter(|p| std::path::Path::new(p).is_file())
 }
 
+fn look_cache(st: &AppState, uuid: &str) -> std::path::PathBuf {
+    st.paths.cache().join("looks").join(format!("{}.json", uuid.replace('-', "")))
+}
+
 /// Skin and cape files for the 3D view and the wardrobe: the profile's own
 /// textures for a Microsoft account, the launcher's files for an offline one,
-/// the game's default skin otherwise.
+/// the game's default skin otherwise. Unless `fresh`, the last known look
+/// comes back at once (marked `cached`), without asking Minecraft's servers.
+/// Counts saved looks. A profile read that began before a save holds an older
+/// look, and must not write it over the saved one.
+static LOOK_EPOCH: tokio::sync::Mutex<u64> = tokio::sync::Mutex::const_new(0);
+
+/// Writes the look cache, unless a save came after `epoch`.
+async fn store_look(st: &AppState, uuid: &str, look: &Look, epoch: u64) {
+    let current = LOOK_EPOCH.lock().await;
+    if *current == epoch {
+        let _ = util::write_json(&look_cache(st, uuid), look).await;
+    }
+}
+
 #[tauri::command]
-async fn account_look(st: State<'_, AppState>, uuid: String) -> R<Look> {
-    let acc = auth::find(&st, &uuid).await.map_err(err)?;
-    let mut look = Look { skin: None, slim: false, cape: None, cape_id: None, capes: vec![] };
+async fn account_look(st: State<'_, AppState>, uuid: String, fresh: Option<bool>) -> R<Look> {
+    let fresh = fresh.unwrap_or(false);
+    if !fresh {
+        if let Ok(mut look) = util::read_json::<Look>(&look_cache(&st, &uuid)).await {
+            let files = look.skin.iter().chain(look.cape.iter()).chain(look.capes.iter().map(|c| &c.file));
+            if files.into_iter().all(|f| std::path::Path::new(f).is_file()) {
+                look.cached = true;
+                return Ok(look);
+            }
+        }
+    }
+    let epoch = *LOOK_EPOCH.lock().await;
+    let (look, sure) = read_look(&st, &uuid, None).await?;
+    if sure {
+        store_look(&st, &uuid, &look, epoch).await;
+        return Ok(look);
+    }
+    // a fresh look was asked for: never pass the old one off as it
+    if fresh {
+        return Err("LOOK_UNAVAILABLE".into());
+    }
+    // the profile could not be read: the last known look beats the default skin
+    if let Ok(mut last) = util::read_json::<Look>(&look_cache(&st, &uuid)).await {
+        last.cached = true;
+        return Ok(last);
+    }
+    Ok(look)
+}
+
+/// The account's look, and whether it is the real one: false when a Microsoft
+/// profile or one of its textures could not be read. `known` is a profile
+/// Minecraft's servers just sent back, so it need not be asked for again.
+async fn read_look(st: &AppState, uuid: &str, known: Option<auth::Textures>) -> R<(Look, bool)> {
+    let acc = auth::find(st, uuid).await.map_err(err)?;
+    let mut look = Look { skin: None, slim: false, cape: None, cape_id: None, capes: vec![], cached: false };
+    let mut sure = true;
     if acc.kind == "msa" {
-        if let Ok(Some(tex)) = auth::profile_textures(&st, &uuid).await {
-            for c in tex.capes {
-                let Ok(file) = cache_texture(&st, &c.url).await else { continue };
+        let profile = match known {
+            Some(t) => Ok(Some(t)),
+            None => auth::profile_textures(st, uuid).await,
+        };
+        sure = matches!(profile, Ok(Some(_)));
+        if let Ok(Some(tex)) = profile {
+            // skin and every cape download side by side; each only once, ever
+            let skin = async {
+                match &tex.skin {
+                    Some((url, slim)) => cache_texture(st, url).await.ok().map(|f| (f, *slim)),
+                    None => None,
+                }
+            };
+            let capes = futures::future::join_all(tex.capes.iter().map(|c| cache_texture(st, &c.url)));
+            let (skin, cape_files) = futures::join!(skin, capes);
+            // a texture that did not download leaves the look incomplete
+            if (tex.skin.is_some() && skin.is_none()) || cape_files.iter().any(|f| f.is_err()) {
+                sure = false;
+            }
+            for (c, file) in tex.capes.into_iter().zip(cape_files) {
+                let Ok(file) = file else { continue };
                 if c.active {
                     look.cape = Some(file.clone());
                     look.cape_id = Some(c.id.clone());
                 }
                 look.capes.push(CapeView { id: c.id, alias: c.alias, file });
             }
-            if let Some((url, slim)) = tex.skin {
-                if let Ok(file) = cache_texture(&st, &url).await {
-                    look.skin = Some(file);
-                    look.slim = slim;
-                }
+            if let Some((file, slim)) = skin {
+                look.skin = Some(file);
+                look.slim = slim;
             }
         }
     } else {
@@ -184,12 +253,12 @@ async fn account_look(st: State<'_, AppState>, uuid: String) -> R<Look> {
         }
     }
     if look.skin.is_none() {
-        if let Some((file, slim)) = default_skin_file(&st, &uuid).await.map_err(err)? {
+        if let Some((file, slim)) = default_skin_file(st, uuid).await.map_err(err)? {
             look.skin = Some(file);
             look.slim = slim;
         }
     }
-    Ok(look)
+    Ok((look, sure))
 }
 
 /// Width and height of a PNG file, from its header.
@@ -252,14 +321,19 @@ async fn save_look(
     slim: bool,
     set_cape: bool,
     cape: Option<String>,
-) -> R<Vec<auth::AccountView>> {
+) -> R<SavedLook> {
+    // reads that began before this save hold the old look: they may no longer cache it
+    let mut epoch = LOOK_EPOCH.lock().await;
+    *epoch += 1;
     let acc = auth::find(&st, &uuid).await.map_err(err)?;
+    // Minecraft's servers answer each change with the whole profile
+    let mut profile = None;
     if acc.kind == "msa" {
         if let Some(path) = &skin {
-            auth::upload_skin(&st, &uuid, read_skin(path).await?, slim).await.map_err(err)?;
+            profile = Some(auth::upload_skin(&st, &uuid, read_skin(path).await?, slim).await.map_err(err)?);
         }
         if set_cape {
-            auth::set_cape(&st, &uuid, cape.as_deref()).await.map_err(err)?;
+            profile = Some(auth::set_cape(&st, &uuid, cape.as_deref()).await.map_err(err)?);
         }
     } else {
         let dir = st.paths.root.join("skins").join(uuid.replace('-', ""));
@@ -297,7 +371,25 @@ async fn save_look(
             }
         }
     }
-    Ok(auth::views(&auth::load(&st).await))
+    // the look as saved, from the profile the servers sent back
+    let known = profile.filter(|p| p["skins"].is_array()).map(|p| auth::textures_of(&p));
+    let (look, sure) = read_look(&st, &uuid, known).await?;
+    let cache = look_cache(&st, &uuid);
+    if sure {
+        let _ = util::write_json(&cache, &look).await;
+    } else {
+        // the cached look is from before the save: better none than that one
+        let _ = tokio::fs::remove_file(&cache).await;
+    }
+    drop(epoch);
+    Ok(SavedLook { accounts: auth::views(&auth::load(&st).await), look: sure.then_some(look) })
+}
+
+#[derive(Serialize)]
+struct SavedLook {
+    accounts: Vec<auth::AccountView>,
+    /// the saved look, when it could be read back in full
+    look: Option<Look>,
 }
 
 /// Downloads a textures.minecraft.net texture once; the URL ends in its hash.
@@ -308,9 +400,11 @@ async fn cache_texture(st: &AppState, url: &str) -> anyhow::Result<String> {
     if !out.exists() {
         let bytes = st.http.get(url).send().await?.error_for_status()?.bytes().await?;
         tokio::fs::create_dir_all(out.parent().unwrap()).await?;
-        let tmp = out.with_extension("part");
-        tokio::fs::write(&tmp, &bytes).await?;
-        tokio::fs::rename(&tmp, &out).await?;
+        // two accounts with the same cape may download it at once: both write the
+        // same bytes, so losing the race is fine as long as the file is whole
+        if let Err(e) = util::write_atomic(&out, &bytes).await {
+            anyhow::ensure!(out.exists(), e);
+        }
     }
     Ok(out.display().to_string())
 }
@@ -575,6 +669,7 @@ async fn remove_account(st: State<'_, AppState>, uuid: String) -> R<Vec<auth::Ac
     let mut store = auth::load(&st).await;
     store.accounts.retain(|a| a.uuid != uuid);
     let _ = tokio::fs::remove_dir_all(st.paths.root.join("skins").join(uuid.replace('-', ""))).await;
+    let _ = tokio::fs::remove_file(look_cache(&st, &uuid)).await;
     if store.active.as_deref() == Some(&uuid) {
         store.active = store.accounts.first().map(|a| a.uuid.clone());
     }
