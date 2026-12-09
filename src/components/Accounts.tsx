@@ -1,10 +1,14 @@
-import { ArrowLeft, Check, Plus, Trash2, User } from "lucide-react";
-import { useEffect, useState } from "react";
-import { api, errorCode } from "../lib/api";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+import { ArrowLeft, Check, FileUp, Plus, Shirt, Trash2, User } from "lucide-react";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { api, errorCode, type Account, type Look } from "../lib/api";
 import { useApp } from "../lib/app";
 import { errorText, useT } from "../lib/i18n";
-import { SkinStage } from "./SkinStage";
-import { Avatar } from "./ui";
+import { Avatar, Segmented } from "./ui";
+
+// three.js is large: load the 3D view only when the menu shows it
+const SkinStage = lazy(() => import("./SkinStage").then((m) => ({ default: m.SkinStage })));
 
 /** Microsoft's four-square logo, in its published colours, for the sign-in button. */
 function MicrosoftLogo({ size = 16 }: { size?: number }) {
@@ -15,6 +19,146 @@ function MicrosoftLogo({ size = 16 }: { size?: number }) {
       <rect x="1" y="11" width="9" height="9" fill="#00a4ef" />
       <rect x="11" y="11" width="9" height="9" fill="#ffb900" />
     </svg>
+  );
+}
+
+/** A cape's front, cut from its texture. */
+function CapeFace({ file }: { file: string }) {
+  return <i className="cape-face" style={{ backgroundImage: `url("${convertFileSrc(file)}")` }} />;
+}
+
+/**
+ * Skin and cape editor for one account. A Microsoft account's choice is saved
+ * to its Minecraft profile, so the game shows it; an offline account keeps the
+ * files in the launcher.
+ */
+function Wardrobe({ account, look, onSaved, onCancel }: {
+  account: Account;
+  look: Look;
+  onSaved: (accounts: Account[], look: Look | null) => void;
+  onCancel: () => void;
+}) {
+  const t = useT();
+  const msa = account.kind === "msa";
+  // a Microsoft account's cape is one of its own, by id; an offline one is a file
+  const startCape = msa ? look.capeId : look.cape;
+  const [skin, setSkin] = useState<string | null>(null);
+  const [slim, setSlim] = useState(look.slim);
+  const [cape, setCape] = useState<string | null>(startCape);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const capeFile = msa ? look.capes.find((c) => c.id === cape)?.file ?? null : cape;
+  const skinChanged = skin !== null || slim !== look.slim;
+  const capeChanged = cape !== startCape;
+
+  const choose = async (kind: "skin" | "cape") => {
+    setError(null);
+    const path = await open({ multiple: false, filters: [{ name: "PNG", extensions: ["png"] }] });
+    if (typeof path !== "string") return;
+    try {
+      const file = await api.pickTexture(path, kind);
+      if (kind === "skin") setSkin(file);
+      else setCape(file);
+    } catch (e) {
+      setError(errorText(t.lang, errorCode(e)));
+    }
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      // a model change alone uploads the current skin again with the new model
+      const accounts = await api.saveLook(account.uuid, skinChanged ? skin ?? look.skin : null, slim, capeChanged, cape);
+      onSaved(accounts, await api.accountLook(account.uuid).catch(() => null));
+    } catch (e) {
+      setError(errorText(t.lang, errorCode(e)));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="acc-back">
+        <button className="btn ghost icon sm" aria-label={t("back")} disabled={saving} onClick={onCancel}>
+          <ArrowLeft size={16} strokeWidth={1.5} />
+        </button>
+        <b>{t("look.title")}</b>
+      </div>
+
+      <div className="acc-stage">
+        <Suspense fallback={<div style={{ height: 300 }} />}>
+          <SkinStage look={{ skin: skin ?? look.skin, slim, cape: capeFile }} label={account.name} width={334} height={300} />
+        </Suspense>
+      </div>
+
+      <div className="look-part">
+        <span className="field-label">{t("look.skin")}</span>
+        <div className="row">
+          <button className="btn sm" onClick={() => choose("skin")}>
+            <FileUp size={16} strokeWidth={1.5} />
+            {t("look.pick")}
+          </button>
+          <Segmented
+            value={slim ? "slim" : "classic"}
+            options={[
+              { value: "classic", label: t("look.classic") },
+              { value: "slim", label: t("look.slim") },
+            ]}
+            onChange={(v) => setSlim(v === "slim")}
+          />
+        </div>
+      </div>
+
+      <div className="look-part">
+        <span className="field-label">{t("look.cape")}</span>
+        {msa ? (
+          look.capes.length ? (
+            <div className="cape-grid">
+              <button className={`cape-tile ${cape === null ? "on" : ""}`} onClick={() => setCape(null)}>
+                {t("look.noCape")}
+              </button>
+              {look.capes.map((c) => (
+                <button key={c.id} className={`cape-tile ${cape === c.id ? "on" : ""}`} title={c.alias}
+                  aria-label={c.alias} onClick={() => setCape(c.id)}>
+                  <CapeFace file={c.file} />
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="hint">{t("look.noCapes")}</span>
+          )
+        ) : (
+          <div className="row">
+            {cape && (
+              <span className="cape-tile on">
+                <CapeFace file={cape} />
+              </span>
+            )}
+            <button className="btn sm" onClick={() => choose("cape")}>
+              <FileUp size={16} strokeWidth={1.5} />
+              {t("look.pick")}
+            </button>
+            {cape && (
+              <button className="btn sm ghost" onClick={() => setCape(null)}>
+                {t("remove")}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <span className="hint">{t(msa ? "look.msNote" : "look.offNote")}</span>
+      {error && <span className="hint" style={{ color: "#f07a7d" }}>{error}</span>}
+
+      <div className="look-actions">
+        <button className="btn ghost" disabled={saving} onClick={onCancel}>{t("cancel")}</button>
+        <button className="btn primary" disabled={saving || !(skinChanged || capeChanged)} onClick={save}>
+          {saving ? t("look.saving") : t("save")}
+        </button>
+      </div>
+    </>
   );
 }
 
@@ -30,6 +174,19 @@ export function Accounts({ onClose }: { onClose: () => void }) {
   // the sign-in options show on "+", or right away while there is no account yet
   const [adding, setAdding] = useState(false);
   const showAdd = adding || !active;
+  const [look, setLook] = useState<Look | null>(null);
+  const [editing, setEditing] = useState(false);
+
+  useEffect(() => {
+    setLook(null);
+    setEditing(false);
+    if (!active) return;
+    let alive = true;
+    api.accountLook(active.uuid).then((l) => alive && setLook(l)).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [active?.uuid]);
 
   const close = () => {
     if (waiting) api.msCancel();
@@ -69,10 +226,29 @@ export function Accounts({ onClose }: { onClose: () => void }) {
   return (
     <div className="acc-layer" onMouseDown={close}>
       <div className="acc-pop" role="dialog" aria-label={t("accounts.title")} onMouseDown={(e) => e.stopPropagation()}>
-        {!showAdd && (
+        {!showAdd && editing && look && (
+          <Wardrobe
+            account={active}
+            look={look}
+            onCancel={() => setEditing(false)}
+            onSaved={(accs, fresh) => {
+              setAccounts(accs);
+              if (fresh) setLook(fresh);
+              setEditing(false);
+            }}
+          />
+        )}
+
+        {!showAdd && !editing && (
           <>
           <div className="acc-stage">
-            <SkinStage account={active} width={334} height={300} />
+            <Suspense fallback={<div style={{ height: 300 }} />}>
+              <SkinStage look={look} label={active.name} width={334} height={300} />
+            </Suspense>
+            <button className="btn sm acc-stage-edit" disabled={!look} onClick={() => setEditing(true)}>
+              <Shirt size={16} strokeWidth={1.5} />
+              {t("look.edit")}
+            </button>
           </div>
           <div className="acc-list">
             {accounts.map((a) => (

@@ -125,6 +125,7 @@ function useSkin(account: Account | null): string | null {
   useEffect(() => {
     if (!account) return setSkin(null);
     if (account.skinUrl) return setSkin(account.skinUrl);
+    if (account.skinFile) return setSkin(convertFileSrc(account.skinFile));
     let p = defaultSkins.get(account.uuid);
     if (!p) defaultSkins.set(account.uuid, (p = api.defaultSkin(account.uuid).catch(() => null)));
     let alive = true;
@@ -132,7 +133,7 @@ function useSkin(account: Account | null): string | null {
     return () => {
       alive = false;
     };
-  }, [account?.uuid, account?.skinUrl]);
+  }, [account?.uuid, account?.skinUrl, account?.skinFile]);
   return skin;
 }
 

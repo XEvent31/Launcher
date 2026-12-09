@@ -129,27 +129,175 @@ async fn default_skin(st: State<'_, AppState>, uuid: String) -> R<Option<String>
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CapeView {
+    id: String,
+    alias: String,
+    file: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Look {
     skin: Option<String>,
     slim: bool,
     cape: Option<String>,
+    /// the cape shown in game, of a Microsoft account
+    cape_id: Option<String>,
+    /// every cape a Microsoft account owns
+    capes: Vec<CapeView>,
 }
 
-/// Skin and cape files for the 3D view: the profile's own textures for a
-/// Microsoft account, the game's default skin otherwise.
+fn existing(p: Option<String>) -> Option<String> {
+    p.filter(|p| std::path::Path::new(p).is_file())
+}
+
+/// Skin and cape files for the 3D view and the wardrobe: the profile's own
+/// textures for a Microsoft account, the launcher's files for an offline one,
+/// the game's default skin otherwise.
 #[tauri::command]
 async fn account_look(st: State<'_, AppState>, uuid: String) -> R<Look> {
-    if let Ok(Some((skin, slim, cape))) = auth::profile_textures(&st, &uuid).await {
-        if let Ok(skin) = cache_texture(&st, &skin).await {
-            let cape = match cape {
-                Some(c) => cache_texture(&st, &c).await.ok(),
-                None => None,
-            };
-            return Ok(Look { skin: Some(skin), slim, cape });
+    let acc = auth::find(&st, &uuid).await.map_err(err)?;
+    let mut look = Look { skin: None, slim: false, cape: None, cape_id: None, capes: vec![] };
+    if acc.kind == "msa" {
+        if let Ok(Some(tex)) = auth::profile_textures(&st, &uuid).await {
+            for c in tex.capes {
+                let Ok(file) = cache_texture(&st, &c.url).await else { continue };
+                if c.active {
+                    look.cape = Some(file.clone());
+                    look.cape_id = Some(c.id.clone());
+                }
+                look.capes.push(CapeView { id: c.id, alias: c.alias, file });
+            }
+            if let Some((url, slim)) = tex.skin {
+                if let Ok(file) = cache_texture(&st, &url).await {
+                    look.skin = Some(file);
+                    look.slim = slim;
+                }
+            }
+        }
+    } else {
+        look.cape = existing(acc.local_cape);
+        if let Some(file) = existing(acc.local_skin) {
+            look.skin = Some(file);
+            look.slim = acc.local_slim;
         }
     }
-    let def = default_skin_file(&st, &uuid).await.map_err(err)?;
-    Ok(Look { slim: def.as_ref().is_some_and(|d| d.1), skin: def.map(|d| d.0), cape: None })
+    if look.skin.is_none() {
+        if let Some((file, slim)) = default_skin_file(&st, &uuid).await.map_err(err)? {
+            look.skin = Some(file);
+            look.slim = slim;
+        }
+    }
+    Ok(look)
+}
+
+/// Width and height of a PNG file, from its header.
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((w, h))
+}
+
+async fn read_skin(path: &str) -> R<Vec<u8>> {
+    let bytes = tokio::fs::read(path).await.map_err(err)?;
+    match png_size(&bytes) {
+        Some((64, 64)) | Some((64, 32)) => Ok(bytes),
+        _ => Err("SKIN_INVALID".into()),
+    }
+}
+
+async fn read_cape(path: &str) -> R<Vec<u8>> {
+    let bytes = tokio::fs::read(path).await.map_err(err)?;
+    match png_size(&bytes) {
+        Some((w, h)) if w >= 64 && w == h * 2 => Ok(bytes),
+        _ => Err("CAPE_INVALID".into()),
+    }
+}
+
+/// Checks a picked skin or cape PNG and copies it where the 3D view may load
+/// it, so the new look shows before it is saved.
+#[tauri::command]
+async fn pick_texture(st: State<'_, AppState>, path: String, kind: String) -> R<String> {
+    let bytes = if kind == "cape" { read_cape(&path).await? } else { read_skin(&path).await? };
+    let dir = st.paths.cache().join("skins");
+    tokio::fs::create_dir_all(&dir).await.map_err(err)?;
+    // only the latest pick of each kind is kept
+    if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        let prefix = format!("pick_{kind}_");
+        while let Ok(Some(e)) = rd.next_entry().await {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = tokio::fs::remove_file(e.path()).await;
+            }
+        }
+    }
+    let out = dir.join(format!("pick_{kind}_{}.png", util::now_ms()));
+    tokio::fs::write(&out, bytes).await.map_err(err)?;
+    Ok(out.display().to_string())
+}
+
+/// Saves a new look. A Microsoft account's skin and cape change on its
+/// Minecraft profile, so the game shows them; an offline account keeps the
+/// files in the launcher. `skin` is a PNG to wear (None keeps the current one);
+/// with `set_cape`, `cape` is the cape to show: a cape id for a Microsoft
+/// account, a PNG for an offline one, None for no cape.
+#[tauri::command]
+async fn save_look(
+    st: State<'_, AppState>,
+    uuid: String,
+    skin: Option<String>,
+    slim: bool,
+    set_cape: bool,
+    cape: Option<String>,
+) -> R<Vec<auth::AccountView>> {
+    let acc = auth::find(&st, &uuid).await.map_err(err)?;
+    if acc.kind == "msa" {
+        if let Some(path) = &skin {
+            auth::upload_skin(&st, &uuid, read_skin(path).await?, slim).await.map_err(err)?;
+        }
+        if set_cape {
+            auth::set_cape(&st, &uuid, cape.as_deref()).await.map_err(err)?;
+        }
+    } else {
+        let dir = st.paths.root.join("skins").join(uuid.replace('-', ""));
+        tokio::fs::create_dir_all(&dir).await.map_err(err)?;
+        let stamp = util::now_ms();
+        let mut new_skin = None;
+        if let Some(path) = &skin {
+            let bytes = read_skin(path).await?;
+            let out = dir.join(format!("skin-{stamp}.png"));
+            tokio::fs::write(&out, bytes).await.map_err(err)?;
+            new_skin = Some((out.display().to_string(), slim));
+        }
+        let mut new_cape = None;
+        if set_cape {
+            new_cape = Some(match &cape {
+                Some(path) => {
+                    let bytes = read_cape(path).await?;
+                    let out = dir.join(format!("cape-{stamp}.png"));
+                    tokio::fs::write(&out, bytes).await.map_err(err)?;
+                    Some(out.display().to_string())
+                }
+                None => None,
+            });
+        }
+        auth::set_local_look(&st, &uuid, new_skin, new_cape).await.map_err(err)?;
+        // remove the files the account no longer wears
+        let acc = auth::find(&st, &uuid).await.map_err(err)?;
+        let keep = [acc.local_skin, acc.local_cape];
+        if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+            while let Ok(Some(e)) = rd.next_entry().await {
+                let p = e.path().display().to_string();
+                if !keep.iter().any(|k| k.as_deref() == Some(p.as_str())) {
+                    let _ = tokio::fs::remove_file(e.path()).await;
+                }
+            }
+        }
+    }
+    Ok(auth::views(&auth::load(&st).await))
 }
 
 /// Downloads a textures.minecraft.net texture once; the URL ends in its hash.
@@ -426,6 +574,7 @@ async fn remove_account(st: State<'_, AppState>, uuid: String) -> R<Vec<auth::Ac
     let _g = st.accounts_lock.lock().await;
     let mut store = auth::load(&st).await;
     store.accounts.retain(|a| a.uuid != uuid);
+    let _ = tokio::fs::remove_dir_all(st.paths.root.join("skins").join(uuid.replace('-', ""))).await;
     if store.active.as_deref() == Some(&uuid) {
         store.active = store.accounts.first().map(|a| a.uuid.clone());
     }
@@ -664,6 +813,8 @@ pub fn run() {
             panorama,
             default_skin,
             account_look,
+            save_look,
+            pick_texture,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

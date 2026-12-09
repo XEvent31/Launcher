@@ -41,7 +41,15 @@ export interface Account {
   name: string;
   kind: "msa" | "offline";
   skinUrl: string | null;
+  /** an offline account's own skin, a local file */
+  skinFile: string | null;
   active: boolean;
+}
+
+export interface Cape {
+  id: string;
+  alias: string;
+  file: string;
 }
 
 /** Local skin and cape files of an account, for the 3D view. */
@@ -49,6 +57,10 @@ export interface Look {
   skin: string | null;
   slim: boolean;
   cape: string | null;
+  /** the cape a Microsoft account shows in game */
+  capeId: string | null;
+  /** every cape a Microsoft account owns */
+  capes: Cape[];
 }
 
 export interface McVersion {
@@ -155,6 +167,9 @@ export const api = {
   msLogin: () => invoke<Account[]>("ms_login"),
   msCancel: () => invoke<void>("ms_login_cancel"),
   accountLook: (uuid: string) => invoke<Look>("account_look", { uuid }),
+  pickTexture: (path: string, kind: "skin" | "cape") => invoke<string>("pick_texture", { path, kind }),
+  saveLook: (uuid: string, skin: string | null, slim: boolean, setCape: boolean, cape: string | null) =>
+    invoke<Account[]>("save_look", { uuid, skin, slim, setCape, cape }),
   setActive: (uuid: string) => invoke<Account[]>("set_active_account", { uuid }),
   removeAccount: (uuid: string) => invoke<Account[]>("remove_account", { uuid }),
 

@@ -417,7 +417,21 @@ textarea.input { height: auto; padding: 8px 12px; resize: vertical; font-family:
 .acc-wait { display: flex; flex-direction: column; gap: 8px; font-size: 13px; color: var(--fg-2); }
 .acc-wait-bar { position: relative; height: 3px; border-radius: 2px; background: var(--bg-3); overflow: hidden; }
 .acc-wait-bar::after { content: ""; position: absolute; top: 0; bottom: 0; width: 30%; border-radius: 2px; background: var(--accent); animation: slide 1.2s var(--ease) infinite; }
-.acc-stage { display: flex; justify-content: center; border-radius: var(--r-card); background: var(--bg-1); border: 1px solid var(--line); overflow: hidden; }
+.acc-stage { position: relative; display: flex; justify-content: center; border-radius: var(--r-card); background: var(--bg-1); border: 1px solid var(--line); overflow: hidden; }
+.acc-stage-edit { position: absolute; right: 8px; bottom: 8px; }
+.look-part { display: flex; flex-direction: column; gap: 8px; }
+.look-part .row { display: flex; align-items: center; gap: 8px; }
+.look-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.cape-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.cape-tile {
+  width: 44px; height: 64px; padding: 0; flex: none; display: grid; place-items: center;
+  border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg-1); color: var(--fg-3); font-size: 12px;
+  transition: border-color 140ms var(--ease);
+}
+button.cape-tile:hover { border-color: var(--line-2); }
+.cape-tile.on { border-color: var(--accent); color: var(--fg-1); }
+/* the cape's front is 10×16 texels at (1, 1) of a 64×32 texture */
+.cape-face { width: 30px; height: 48px; background-size: 640% 200%; background-position: 1.852% 6.25%; background-repeat: no-repeat; image-rendering: pixelated; }
 .skin-stage { display: block; cursor: grab; opacity: 0; transition: opacity 240ms var(--ease); }
 .skin-stage:active { cursor: grabbing; }
 .skin-stage.ready { opacity: 1; }

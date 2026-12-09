@@ -29,6 +29,13 @@ pub struct Account {
     /// Signed in through login.live.com with the Minecraft Launcher's public client
     #[serde(default)]
     pub live: bool,
+    /// Offline accounts: skin and cape files kept by the launcher
+    #[serde(default)]
+    pub local_skin: Option<String>,
+    #[serde(default)]
+    pub local_slim: bool,
+    #[serde(default)]
+    pub local_cape: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -45,6 +52,8 @@ pub struct AccountView {
     pub name: String,
     pub kind: String,
     pub skin_url: Option<String>,
+    /// An offline account's own skin, a local file
+    pub skin_file: Option<String>,
     pub active: bool,
 }
 
@@ -65,6 +74,7 @@ pub fn views(store: &AccountStore) -> Vec<AccountView> {
             name: a.name.clone(),
             kind: a.kind.clone(),
             skin_url: a.skin_url.clone(),
+            skin_file: a.local_skin.clone(),
             active: store.active.as_deref() == Some(&a.uuid),
         })
         .collect()
@@ -94,6 +104,9 @@ pub fn offline_account(name: &str) -> Account {
         xuid: None,
         skin_url: None,
         live: false,
+        local_skin: None,
+        local_slim: false,
+        local_cape: None,
     }
 }
 
@@ -188,30 +201,129 @@ async fn minecraft_login(st: &AppState, ms_access: &str, refresh: Option<String>
         xuid,
         skin_url,
         live,
+        local_skin: None,
+        local_slim: false,
+        local_cape: None,
     })
 }
 
-/// Active skin (url, slim) and cape url of a Microsoft account, read from its profile.
-pub async fn profile_textures(st: &AppState, uuid: &str) -> Result<Option<(String, bool, Option<String>)>> {
+const PROFILE_URL: &str = "https://api.minecraftservices.com/minecraft/profile";
+
+fn https(u: &str) -> String {
+    u.replacen("http://", "https://", 1)
+}
+
+pub struct CapeInfo {
+    pub id: String,
+    pub alias: String,
+    pub url: String,
+    pub active: bool,
+}
+
+pub struct Textures {
+    /// active skin url and whether it is the slim model
+    pub skin: Option<(String, bool)>,
+    /// every cape the profile owns
+    pub capes: Vec<CapeInfo>,
+}
+
+fn textures_of(p: &Value) -> Textures {
+    let skin = p["skins"]
+        .as_array()
+        .and_then(|s| s.iter().find(|k| k["state"] == "ACTIVE"))
+        .and_then(|k| {
+            let url = https(k["url"].as_str()?);
+            Some((url, k["variant"].as_str().is_some_and(|v| v.eq_ignore_ascii_case("slim"))))
+        });
+    let capes = p["capes"]
+        .as_array()
+        .map(|cs| {
+            cs.iter()
+                .filter_map(|c| {
+                    Some(CapeInfo {
+                        id: c["id"].as_str()?.to_string(),
+                        alias: c["alias"].as_str().unwrap_or("").to_string(),
+                        url: https(c["url"].as_str()?),
+                        active: c["state"] == "ACTIVE",
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Textures { skin, capes }
+}
+
+/// The skin and capes of a Microsoft account, read from its profile.
+pub async fn profile_textures(st: &AppState, uuid: &str) -> Result<Option<Textures>> {
     let acc = ready_account(st, uuid).await?;
     if acc.kind != "msa" {
         return Ok(None);
     }
-    let p: Value = st
-        .http
-        .get("https://api.minecraftservices.com/minecraft/profile")
-        .bearer_auth(&acc.access_token)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let active = |key: &str| p[key].as_array().and_then(|s| s.iter().find(|k| k["state"] == "ACTIVE").cloned());
-    let Some(skin) = active("skins") else { return Ok(None) };
-    let url = skin["url"].as_str().context("skin url")?.replacen("http://", "https://", 1);
-    let slim = skin["variant"].as_str().is_some_and(|v| v.eq_ignore_ascii_case("slim"));
-    let cape = active("capes").and_then(|c| c["url"].as_str().map(|u| u.replacen("http://", "https://", 1)));
-    Ok(Some((url, slim, cape)))
+    let resp = st.http.get(PROFILE_URL).bearer_auth(&acc.access_token).send().await?;
+    Ok(Some(textures_of(&services_answer(resp).await?)))
+}
+
+/// The body of a Minecraft services answer, or an error code the interface knows.
+async fn services_answer(resp: reqwest::Response) -> Result<Value> {
+    match resp.status().as_u16() {
+        200..=299 => Ok(resp.json().await.unwrap_or_default()),
+        401 => bail!("RELOGIN"),
+        429 => bail!("RATE_LIMIT"),
+        400 => bail!("SKIN_INVALID"),
+        code => bail!("Minecraft services: HTTP {code}"),
+    }
+}
+
+/// Uploads a skin to the Microsoft account: the game shows it everywhere.
+pub async fn upload_skin(st: &AppState, uuid: &str, png: Vec<u8>, slim: bool) -> Result<()> {
+    let acc = ready_account(st, uuid).await?;
+    let part = reqwest::multipart::Part::bytes(png).file_name("skin.png").mime_str("image/png")?;
+    let form = reqwest::multipart::Form::new()
+        .text("variant", if slim { "slim" } else { "classic" })
+        .part("file", part);
+    let resp = st.http.post(format!("{PROFILE_URL}/skins")).bearer_auth(&acc.access_token).multipart(form).send().await?;
+    let p = services_answer(resp).await?;
+    // keep the face in the account list in step with the new skin
+    if let Some((url, _)) = textures_of(&p).skin {
+        let _g = st.accounts_lock.lock().await;
+        let mut store = load(st).await;
+        if let Some(a) = store.accounts.iter_mut().find(|a| a.uuid == uuid) {
+            a.skin_url = Some(url);
+        }
+        save(st, &store).await?;
+    }
+    Ok(())
+}
+
+/// Shows one of the account's own capes in game, or none.
+pub async fn set_cape(st: &AppState, uuid: &str, cape_id: Option<&str>) -> Result<()> {
+    let acc = ready_account(st, uuid).await?;
+    let url = format!("{PROFILE_URL}/capes/active");
+    let req = match cape_id {
+        Some(id) => st.http.put(url).json(&json!({ "capeId": id })),
+        None => st.http.delete(url),
+    };
+    services_answer(req.bearer_auth(&acc.access_token).send().await?).await?;
+    Ok(())
+}
+
+/// Stores an offline account's skin and cape files with the account.
+pub async fn set_local_look(st: &AppState, uuid: &str, skin: Option<(String, bool)>, cape: Option<Option<String>>) -> Result<()> {
+    let _g = st.accounts_lock.lock().await;
+    let mut store = load(st).await;
+    let a = store.accounts.iter_mut().find(|a| a.uuid == uuid).ok_or_else(|| anyhow!("NO_ACCOUNT"))?;
+    if let Some((file, slim)) = skin {
+        a.local_skin = Some(file);
+        a.local_slim = slim;
+    }
+    if let Some(cape) = cape {
+        a.local_cape = cape;
+    }
+    save(st, &store).await
+}
+
+pub async fn find(st: &AppState, uuid: &str) -> Result<Account> {
+    load(st).await.accounts.into_iter().find(|a| a.uuid == uuid).ok_or_else(|| anyhow!("NO_ACCOUNT"))
 }
 
 /// Returns a usable account, refreshing a Microsoft session that is about to expire.

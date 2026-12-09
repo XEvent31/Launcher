@@ -28,7 +28,8 @@
           "$DATA/Tezgah/instances/**",
           "$DATA/Tezgah/backgrounds/**",
           "$DATA/Tezgah/assets/objects/**",
-          "$DATA/Tezgah/cache/skins/**"
+          "$DATA/Tezgah/cache/skins/**",
+          "$DATA/Tezgah/skins/**"
         ]
       }
     }

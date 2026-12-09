@@ -1,39 +1,50 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import { IdleAnimation, SkinViewer } from "skinview3d";
-import { api, type Account } from "../lib/api";
+import { SkinViewer, WalkingAnimation } from "skinview3d";
 
-/** The account's own skin and cape on a 3D player model. Drag to turn it. */
-export function SkinStage({ account, width, height }: { account: Account; width: number; height: number }) {
+export interface StageLook {
+  skin: string | null;
+  slim: boolean;
+  cape: string | null;
+}
+
+/** A skin and cape on a 3D player model, walking in place. Drag to turn it. */
+export function SkinStage({ look, label, width, height }: { look: StageLook | null; label: string; width: number; height: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const viewer = useRef<SkinViewer | null>(null);
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    setReady(false);
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const viewer = new SkinViewer({ canvas: canvas.current!, width, height, fov: 40, zoom: 0.86 });
-    viewer.controls.enableZoom = false;
-    viewer.controls.enablePan = false;
-    viewer.animation = still ? null : new IdleAnimation();
-    viewer.autoRotate = !still;
-    viewer.autoRotateSpeed = 0.5;
+    const v = new SkinViewer({ canvas: canvas.current!, width, height, fov: 40, zoom: 0.86 });
+    v.controls.enableZoom = false;
+    v.controls.enablePan = false;
+    v.animation = still ? null : new WalkingAnimation();
+    v.autoRotate = false;
     // start a little turned, so a cape shows at the side from the first frame
-    viewer.playerWrapper.rotation.y = 0.5;
+    v.playerWrapper.rotation.y = 0.5;
+    viewer.current = v;
+    return () => {
+      viewer.current = null;
+      v.dispose();
+    };
+  }, [width, height]);
 
+  useEffect(() => {
+    const v = viewer.current;
+    if (!v || !look?.skin) return;
     let alive = true;
     (async () => {
-      const look = await api.accountLook(account.uuid);
-      if (!alive || !look.skin) return;
-      await viewer.loadSkin(convertFileSrc(look.skin), { model: look.slim ? "slim" : "default" });
-      if (alive && look.cape) await viewer.loadCape(convertFileSrc(look.cape));
+      await v.loadSkin(convertFileSrc(look.skin!), { model: look.slim ? "slim" : "default" });
+      if (!alive) return;
+      if (look.cape) await v.loadCape(convertFileSrc(look.cape));
+      else v.resetCape();
       if (alive) setReady(true);
     })().catch(() => {});
-
     return () => {
       alive = false;
-      viewer.dispose();
     };
-  }, [account.uuid, width, height]);
+  }, [look?.skin, look?.slim, look?.cape, width, height]);
 
-  return <canvas ref={canvas} className={`skin-stage ${ready ? "ready" : ""}`} aria-label={account.name} />;
+  return <canvas ref={canvas} className={`skin-stage ${ready ? "ready" : ""}`} aria-label={label} />;
 }
