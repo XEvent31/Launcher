@@ -1,6 +1,8 @@
 mod auth;
 mod backups;
 mod crash;
+mod discord;
+mod servers;
 mod curseforge;
 mod instances;
 mod java;
@@ -39,6 +41,9 @@ async fn get_settings(st: State<'_, AppState>) -> R<Settings> {
 #[tauri::command]
 async fn set_settings(st: State<'_, AppState>, settings: Settings) -> R<()> {
     util::write_json(&st.paths.settings_file(), &settings).await.map_err(err)?;
+    if !settings.discord {
+        discord::off();
+    }
     *st.settings.write().await = settings;
     Ok(())
 }
@@ -622,6 +627,77 @@ async fn instance_screenshots(st: State<'_, AppState>, id: String) -> R<Vec<Stri
     Ok(shots.into_iter().take(60).map(|(_, p)| p.display().to_string()).collect())
 }
 
+/// A screenshot of this instance, checked to be one: the path comes from the interface.
+fn screenshot_path(st: &AppState, id: &str, path: &str) -> Result<std::path::PathBuf, String> {
+    let dir = st.paths.game_dir(id).join("screenshots");
+    let p = std::path::PathBuf::from(path);
+    let inside = p.parent().and_then(|d| d.canonicalize().ok()) == dir.canonicalize().ok();
+    let png = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("png"));
+    if !inside || !png || !p.is_file() {
+        return Err("NOT_FOUND".into());
+    }
+    Ok(p)
+}
+
+#[tauri::command]
+async fn delete_screenshot(st: State<'_, AppState>, id: String, path: String) -> R<()> {
+    let p = screenshot_path(&st, &id, &path)?;
+    tokio::fs::remove_file(p).await.map_err(|e| e.to_string())
+}
+
+/// Puts a screenshot on the clipboard as a picture, ready to paste into Discord.
+#[tauri::command]
+async fn copy_screenshot(st: State<'_, AppState>, id: String, path: String) -> R<()> {
+    let p = screenshot_path(&st, &id, &path)?;
+    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let mut dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&p)?));
+        dec.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+        let mut reader = dec.read_info()?;
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf)?;
+        buf.truncate(info.buffer_size());
+        // gray pictures come out two bytes a pixel; the clipboard wants four
+        let rgba = match info.color_type {
+            png::ColorType::Rgba => buf,
+            png::ColorType::GrayscaleAlpha => buf.chunks(2).flat_map(|c| [c[0], c[0], c[0], c[1]]).collect(),
+            other => anyhow::bail!("unexpected PNG layout {other:?}"),
+        };
+        arboard::Clipboard::new()?.set_image(arboard::ImageData {
+            width: info.width as usize,
+            height: info.height as usize,
+            bytes: rgba.into(),
+        })?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)
+}
+
+#[tauri::command]
+async fn list_servers(st: State<'_, AppState>, id: String) -> R<Vec<servers::Server>> {
+    let dir = st.paths.game_dir(&id);
+    tokio::task::spawn_blocking(move || servers::list(&dir)).await.map_err(|e| e.to_string())?.map_err(err)
+}
+
+#[tauri::command]
+async fn add_server(st: State<'_, AppState>, id: String, name: String, address: String) -> R<()> {
+    if st.running.lock().await.contains_key(&id) {
+        return Err("GAME_OPEN".into());
+    }
+    let dir = st.paths.game_dir(&id);
+    tokio::task::spawn_blocking(move || servers::add(&dir, &name, &address)).await.map_err(|e| e.to_string())?.map_err(err)
+}
+
+#[tauri::command]
+async fn remove_server(st: State<'_, AppState>, id: String, address: String) -> R<()> {
+    if st.running.lock().await.contains_key(&id) {
+        return Err("GAME_OPEN".into());
+    }
+    let dir = st.paths.game_dir(&id);
+    tokio::task::spawn_blocking(move || servers::remove(&dir, &address)).await.map_err(|e| e.to_string())?.map_err(err)
+}
+
 #[tauri::command]
 async fn list_content(st: State<'_, AppState>, id: String, kind: String) -> R<Vec<instances::ContentItem>> {
     // offline or rate limited: still list what is on disk
@@ -642,8 +718,8 @@ async fn delete_content(st: State<'_, AppState>, id: String, kind: String, file:
 // ---- running ----
 
 #[tauri::command]
-async fn launch_instance(app: AppHandle, id: String) -> R<()> {
-    launch::launch(app, id).await.map_err(err)
+async fn launch_instance(app: AppHandle, id: String, server: Option<String>) -> R<()> {
+    launch::launch(app, id, server).await.map_err(err)
 }
 
 #[tauri::command]
@@ -893,6 +969,32 @@ async fn import_mrpack(app: AppHandle, st: State<'_, AppState>, path: String) ->
     }
 }
 
+/// "curseforge" for a CurseForge modpack zip, else nothing: a plain zip is a
+/// resource pack or a shader.
+#[tauri::command]
+async fn pack_kind(path: String) -> Option<&'static str> {
+    tokio::task::spawn_blocking(move || curseforge::is_pack(std::path::Path::new(&path)).then_some("curseforge"))
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+async fn cf_import_pack(app: AppHandle, st: State<'_, AppState>, path: String) -> R<curseforge::PackInstall> {
+    let task = Task::new(&app, None, "modpack:import");
+    match curseforge::install_pack(&app, &st, std::path::Path::new(&path), &task).await {
+        Ok(v) => {
+            task.finish();
+            spawn_install(app.clone(), v.instance.id.clone());
+            Ok(v)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
 // ---- instance management ----
 
 #[tauri::command]
@@ -1098,6 +1200,11 @@ pub fn run() {
             toggle_content,
             delete_content,
             launch_instance,
+            delete_screenshot,
+            copy_screenshot,
+            list_servers,
+            add_server,
+            remove_server,
             kill_instance,
             running_instances,
             instance_logs,
@@ -1119,6 +1226,8 @@ pub fn run() {
             manual_download_cancel,
             manual_download_pick,
             import_mrpack,
+            pack_kind,
+            cf_import_pack,
             duplicate_instance,
             change_instance_version,
             export_mrpack,

@@ -1,15 +1,20 @@
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, FolderOpen, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { api, type Instance } from "../lib/api";
+import { useApp } from "../lib/app";
 import { useT } from "../lib/i18n";
 
 /**
  * The instance's screenshots on its home screen, above its name: one card that
  * shows them in turn, sliding the next one in. The arrows change it by hand and
  * a click opens it over the whole window. With the screenshot backdrop the
- * picture behind changes with it.
+ * picture behind changes with it. `shots` are file paths.
  */
-export function ShotCard({ shots, index, dir, step }: {
+export function ShotCard({ inst, shots, index, dir, step }: {
+  inst: Instance;
   shots: string[];
   index: number;
   dir: 1 | -1;
@@ -17,7 +22,7 @@ export function ShotCard({ shots, index, dir, step }: {
 }) {
   const t = useT();
   const [view, setView] = useState<number | null>(null);
-  const shown = shots[index];
+  const shown = shots[index] ? convertFileSrc(shots[index]) : "";
   // the picture shown before, kept under the new one while it slides in;
   // worked out while rendering, so there is no frame without it
   const [pair, setPair] = useState<{ shown: string; under: string | null }>({ shown, under: null });
@@ -42,16 +47,33 @@ export function ShotCard({ shots, index, dir, step }: {
           <span className="shot-card-count mono">{index + 1} / {shots.length}</span>
         </>
       )}
-      {view !== null && <ShotViewer shots={shots} start={view} onClose={() => setView(null)} />}
+      {view !== null && <ShotViewer inst={inst} shots={shots} start={view} onClose={() => setView(null)} />}
     </div>
   );
 }
 
-/** One screenshot over the whole window, with arrows and the keyboard to go through them. */
-function ShotViewer({ shots, start, onClose }: { shots: string[]; start: number; onClose: () => void }) {
+/**
+ * One screenshot over the whole window, with arrows and the keyboard to go
+ * through them, and buttons to copy it, show it in its folder or delete it.
+ */
+function ShotViewer({ inst, shots, start, onClose }: { inst: Instance; shots: string[]; start: number; onClose: () => void }) {
   const t = useT();
+  const { fail, bumpContent } = useApp();
+  // the list as it was when opened, less what was deleted here
+  const [list, setList] = useState(shots);
   const [i, setI] = useState(start);
-  const step = useCallback((d: number) => setI((x) => (x + d + shots.length) % shots.length), [shots.length]);
+  const [copied, setCopied] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const path = list[Math.min(i, list.length - 1)];
+  const step = useCallback((d: number) => setI((x) => (x + d + list.length) % list.length), [list.length]);
+
+  useEffect(() => {
+    setCopied(false);
+    setArmed(false);
+  }, [path]);
+  useEffect(() => {
+    if (!list.length) onClose();
+  }, [list.length, onClose]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -62,21 +84,58 @@ function ShotViewer({ shots, start, onClose }: { shots: string[]; start: number;
     return () => window.removeEventListener("keydown", key);
   }, [onClose, step]);
 
+  const copy = async () => {
+    try {
+      await api.copyScreenshot(inst.id, path);
+      setCopied(true);
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const remove = async () => {
+    if (!armed) return setArmed(true);
+    try {
+      await api.deleteScreenshot(inst.id, path);
+      const at = list.indexOf(path);
+      setList((l) => l.filter((p) => p !== path));
+      setI(Math.max(0, Math.min(at, list.length - 2)));
+      bumpContent();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  if (!path) return null;
+  const stop = (e: React.MouseEvent) => e.stopPropagation();
   // on the body, so nothing on the stage holds it in
   return createPortal(
     <div className="viewer" onClick={onClose} role="dialog" aria-modal>
-      <img key={shots[i]} src={shots[i]} alt="" onClick={(e) => e.stopPropagation()} />
-      {shots.length > 1 && (
+      <img key={path} src={convertFileSrc(path)} alt="" onClick={stop} />
+      {list.length > 1 && (
         <>
-          <button className="slide-nav prev" aria-label={t("shots.prev")} onClick={(e) => { e.stopPropagation(); step(-1); }}>
+          <button className="slide-nav prev" aria-label={t("shots.prev")} onClick={(e) => { stop(e); step(-1); }}>
             <ChevronLeft size={22} strokeWidth={1.5} />
           </button>
-          <button className="slide-nav next" aria-label={t("shots.next")} onClick={(e) => { e.stopPropagation(); step(1); }}>
+          <button className="slide-nav next" aria-label={t("shots.next")} onClick={(e) => { stop(e); step(1); }}>
             <ChevronRight size={22} strokeWidth={1.5} />
           </button>
         </>
       )}
-      <span className="viewer-count mono">{i + 1} / {shots.length}</span>
+      <div className="viewer-bar" onClick={stop}>
+        <span className="viewer-count mono">{list.indexOf(path) + 1} / {list.length}</span>
+        <button className="btn sm" onClick={copy}>
+          {copied ? <Check size={14} strokeWidth={1.5} /> : <Copy size={14} strokeWidth={1.5} />}
+          {copied ? t("shots.copied") : t("shots.copy")}
+        </button>
+        <button className="btn sm" onClick={() => revealItemInDir(path).catch(fail)}>
+          <FolderOpen size={14} strokeWidth={1.5} />
+          {t("shots.reveal")}
+        </button>
+        <button className={`btn sm danger ${armed ? "armed" : ""}`} onClick={remove} onMouseLeave={() => setArmed(false)}>
+          <Trash2 size={14} strokeWidth={1.5} />
+          {armed ? t("shots.deleteSure") : t("shots.delete")}
+        </button>
+      </div>
       <button className="btn ghost icon viewer-close" aria-label={t("close")} onClick={onClose}>
         <X size={18} strokeWidth={1.5} />
       </button>

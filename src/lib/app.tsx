@@ -30,7 +30,8 @@ export interface AppCtx {
   /** bumps whenever installed content may have changed */
   contentRev: number;
   bumpContent: () => void;
-  play: (id: string) => void;
+  /** with `server`, the game joins it as soon as it is up */
+  play: (id: string, server?: string | null) => void;
   /** the last crash of each instance, until dismissed or played again */
   crashes: Map<string, Crash>;
   dismissCrash: (id: string) => void;

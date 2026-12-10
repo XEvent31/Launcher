@@ -42,6 +42,8 @@ export interface Settings {
   minimizeOnLaunch: boolean;
   /** back up the worlds played in a session when the game closes */
   autoBackup: boolean;
+  /** show the game being played on the Discord profile */
+  discord: boolean;
 }
 
 export interface Account {
@@ -184,6 +186,20 @@ export interface WorldInstall {
   change: "changed" | "created" | null;
 }
 
+/** A server in an instance's list, as the game keeps it. */
+export interface Server {
+  name: string;
+  address: string;
+  /** the server's picture as a data URL, when the game has pinged it */
+  icon: string | null;
+}
+
+/** A CurseForge modpack made into an instance, and the files it could not get. */
+export interface PackInstall {
+  instance: Instance;
+  missing: WorldInstall["missing"];
+}
+
 /** Files the user downloads on CurseForge's site, which the launcher takes from the downloads folder. */
 export interface ManualDownload {
   id: string;
@@ -250,7 +266,13 @@ export const api = {
     invoke<void>("toggle_content", { id, kind, file, enabled }),
   deleteContent: (id: string, kind: ContentKind, file: string) => invoke<void>("delete_content", { id, kind, file }),
 
-  launch: (id: string) => invoke<void>("launch_instance", { id }),
+  /** with `server`, the game joins it as soon as it is up */
+  launch: (id: string, server: string | null = null) => invoke<void>("launch_instance", { id, server }),
+  servers: (id: string) => invoke<Server[]>("list_servers", { id }),
+  addServer: (id: string, name: string, address: string) => invoke<void>("add_server", { id, name, address }),
+  removeServer: (id: string, address: string) => invoke<void>("remove_server", { id, address }),
+  deleteScreenshot: (id: string, path: string) => invoke<void>("delete_screenshot", { id, path }),
+  copyScreenshot: (id: string, path: string) => invoke<void>("copy_screenshot", { id, path }),
   kill: (id: string) => invoke<void>("kill_instance", { id }),
   running: () => invoke<string[]>("running_instances"),
   logs: (id: string) => invoke<string[]>("instance_logs", { id }),
@@ -291,6 +313,9 @@ export const api = {
   manualCancel: (id: string) => invoke<void>("manual_download_cancel", { id }),
   manualPick: (id: string, fileId: number, path: string) => invoke<void>("manual_download_pick", { id, fileId, path }),
   importMrpack: (path: string) => invoke<Instance>("import_mrpack", { path }),
+  /** "curseforge" for a CurseForge modpack zip, else null */
+  packKind: (path: string) => invoke<"curseforge" | null>("pack_kind", { path }),
+  cfImportPack: (path: string) => invoke<PackInstall>("cf_import_pack", { path }),
 
   duplicate: (id: string, name: string) => invoke<Instance>("duplicate_instance", { id, name }),
   changeVersion: (id: string, mcVersion: string, loader: Loader, loaderVersion: string | null) =>

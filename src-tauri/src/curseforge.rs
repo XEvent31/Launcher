@@ -834,3 +834,170 @@ modId = 'second'
         assert_ne!(masked, key);
     }
 }
+
+// ---- modpacks (.zip with a manifest.json) ----
+
+const CLASS_SHADERS: i64 = 6552;
+
+/// Whether a zip is a CurseForge modpack: it has the manifest at its root.
+pub fn is_pack(path: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(path) else { return false };
+    let Ok(mut zip) = zip::ZipArchive::new(f) else { return false };
+    let mut s = String::new();
+    let ok = zip.by_name("manifest.json").map(|mut e| e.read_to_string(&mut s).is_ok()).unwrap_or(false);
+    ok && serde_json::from_str::<Value>(&s).is_ok_and(|m| m["manifestType"] == "minecraftModpack" || m["minecraft"].is_object())
+}
+
+async fn post(st: &AppState, path: &str, body: Value) -> Result<Value> {
+    let resp = st.http.post(format!("{API}{path}")).header("x-api-key", key(st).await?).json(&body).send().await?;
+    match resp.status().as_u16() {
+        200..=299 => Ok(resp.json().await?),
+        401 | 403 => bail!("CF_KEY_REJECTED"),
+        code => bail!("CurseForge: HTTP {code}"),
+    }
+}
+
+/// "forge-47.2.0" → ("forge", "47.2.0"). Old NeoForge packs write the
+/// Minecraft version in it too: "neoforge-1.20.1-47.1.106".
+fn pack_loader(id: &str, mc: &str) -> Option<(String, String)> {
+    let (name, version) = id.split_once('-')?;
+    let loader = match name {
+        "forge" | "fabric" | "quilt" | "neoforge" => name,
+        _ => return None,
+    };
+    let version = version.strip_prefix(&format!("{mc}-")).unwrap_or(version);
+    Some((loader.to_string(), version.to_string()))
+}
+
+/// A modpack made into an instance, and what could not go into it.
+#[derive(Serialize)]
+pub struct PackInstall {
+    pub instance: Instance,
+    missing: Vec<Missing>,
+}
+
+/// Makes an instance from a CurseForge modpack zip. Files whose authors keep
+/// them off other apps are asked for on CurseForge's site, all at once, before
+/// anything is made; any the user goes on without are reported missing.
+pub async fn install_pack(app: &AppHandle, st: &AppState, pack: &Path, task: &Task) -> Result<PackInstall> {
+    task.stage("modpack:read");
+    let manifest: Value = {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(pack)?)?;
+        let mut s = String::new();
+        zip.by_name("manifest.json").context("not a CurseForge modpack")?.read_to_string(&mut s)?;
+        serde_json::from_str(&s)?
+    };
+    let mc = manifest["minecraft"]["version"].as_str().context("modpack without Minecraft version")?.to_string();
+    let loaders = manifest["minecraft"]["modLoaders"].as_array().cloned().unwrap_or_default();
+    let primary = loaders.iter().find(|l| l["primary"] == true).or_else(|| loaders.first());
+    let (loader, loader_version) = match primary.and_then(|l| l["id"].as_str()).and_then(|id| pack_loader(id, &mc)) {
+        Some((l, v)) => (l, Some(v)),
+        None => ("vanilla".to_string(), None),
+    };
+    let name = manifest["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("Modpack").to_string();
+
+    // every file and its project, two requests for the whole pack
+    task.stage("modpack:files");
+    let entries = manifest["files"].as_array().cloned().unwrap_or_default();
+    let file_ids: Vec<u64> = entries.iter().filter_map(|f| f["fileID"].as_u64()).collect();
+    let mod_ids: Vec<u64> = entries.iter().filter_map(|f| f["projectID"].as_u64()).collect();
+    let files: Vec<Value> = if file_ids.is_empty() {
+        Vec::new()
+    } else {
+        post(st, "/mods/files", json!({ "fileIds": file_ids })).await?["data"].as_array().cloned().unwrap_or_default()
+    };
+    let projects: HashMap<u64, Value> = if mod_ids.is_empty() {
+        HashMap::new()
+    } else {
+        post(st, "/mods", json!({ "modIds": mod_ids, "filterPcOnly": false }))
+            .await?["data"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|p| Some((p["id"].as_u64()?, p)))
+            .collect()
+    };
+    let by_id: HashMap<u64, &Value> = files.iter().filter_map(|f| Some((f["id"].as_u64()?, f))).collect();
+
+    let mut missing = Vec::new();
+    let mut needs = Vec::new();
+    for e in &entries {
+        let (Some(pid), Some(fid)) = (e["projectID"].as_u64(), e["fileID"].as_u64()) else { continue };
+        let project = projects.get(&pid);
+        let pname = project.and_then(|p| p["name"].as_str()).map(str::to_string).unwrap_or_else(|| format!("#{pid}"));
+        let page = project.and_then(|p| p["links"]["websiteUrl"].as_str()).map(str::to_string);
+        let Some(file) = by_id.get(&fid) else {
+            missing.push(Missing { name: pname, url: page, reason: "no_file".into() });
+            continue;
+        };
+        let Ok(fname) = file_name(file) else {
+            missing.push(Missing { name: pname, url: page, reason: "no_file".into() });
+            continue;
+        };
+        let class = project.and_then(|p| p["classId"].as_i64()).unwrap_or(CLASS_MODS);
+        needs.push(Need { name: pname, page, class, file: (*file).clone(), file_name: fname });
+    }
+
+    // the files with no download link, all asked for at once
+    let cache = st.paths.cache().join("curseforge");
+    let wants: Vec<manual::Want> = needs
+        .iter()
+        .filter(|n| n.file["downloadUrl"].as_str().is_none())
+        .filter_map(|n| want(&n.name, n.page.as_deref(), &n.file, false).ok())
+        .collect();
+    let by_hand = if wants.is_empty() {
+        HashMap::new()
+    } else {
+        task.stage("manual");
+        manual::obtain(app, &name, wants, &cache.join("manual")).await?
+    };
+
+    // only now, with the files in hand, make the instance
+    let inst = instances::create(st, &name, &mc, &loader, loader_version).await?;
+    let game = st.paths.game_dir(&inst.id);
+    let dir_of = |class: i64| match class {
+        CLASS_RESOURCE_PACKS => "resourcepacks",
+        CLASS_SHADERS => "shaderpacks",
+        CLASS_DATAPACKS => "datapacks",
+        _ => "mods",
+    };
+
+    task.stage("modpack:files");
+    let mut dls = Vec::new();
+    for n in &needs {
+        let dest = game.join(dir_of(n.class)).join(&n.file_name);
+        let fid = n.file["id"].as_u64().unwrap_or(0);
+        if let Some(p) = by_hand.get(&fid) {
+            if put(p, &dest).await.is_err() {
+                missing.push(Missing { name: n.name.clone(), url: n.page.clone(), reason: "no_file".into() });
+            }
+        } else if let Some(url) = n.file["downloadUrl"].as_str() {
+            dls.push(Dl { url: url.to_string(), path: dest, sha1: sha1_of(&n.file), size: n.file["fileLength"].as_u64() });
+        } else {
+            missing.push(Missing { name: n.name.clone(), url: n.page.clone(), reason: "blocked".into() });
+        }
+    }
+    let conc = st.settings.read().await.concurrency;
+    net::fetch_all(&st.http, dls, conc, |d, t| task.progress(d, t)).await?;
+
+    task.stage("modpack:overrides");
+    let prefix = format!("{}/", manifest["overrides"].as_str().unwrap_or("overrides").trim_matches('/'));
+    let (pack, game2) = (pack.to_path_buf(), game.clone());
+    tokio::task::spawn_blocking(move || crate::modrinth::extract_overrides(&pack, &game2, &[prefix.as_str()])).await??;
+    Ok(PackInstall { instance: inst, missing })
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::pack_loader;
+
+    #[test]
+    fn loader_ids() {
+        assert_eq!(pack_loader("forge-47.2.0", "1.20.1"), Some(("forge".into(), "47.2.0".into())));
+        assert_eq!(pack_loader("fabric-0.15.11", "1.21"), Some(("fabric".into(), "0.15.11".into())));
+        assert_eq!(pack_loader("neoforge-1.20.1-47.1.106", "1.20.1"), Some(("neoforge".into(), "47.1.106".into())));
+        assert_eq!(pack_loader("neoforge-21.1.77", "1.21.1"), Some(("neoforge".into(), "21.1.77".into())));
+        assert_eq!(pack_loader("liteloader-1", "1.12"), None);
+    }
+}

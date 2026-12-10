@@ -183,6 +183,11 @@ export function SettingsPage() {
           <Switch on={draft.autoBackup} label={t("settings.autoBackup")} onChange={(v) => set("autoBackup", v)} />
           <span className="hint">{t("settings.autoBackupHint")}</span>
         </div>
+        <span className="field-label">{t("settings.discord")}</span>
+        <div className="control">
+          <Switch on={draft.discord} label={t("settings.discord")} onChange={(v) => set("discord", v)} />
+          <span className="hint">{t("settings.discordHint")}</span>
+        </div>
       </div>
 
       <h2 className="section-title">{t("settings.network")}</h2>

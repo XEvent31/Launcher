@@ -270,7 +270,8 @@ impl LogParser {
     }
 }
 
-pub async fn launch(app: AppHandle, instance_id: String) -> Result<()> {
+/// Starts the game; with `server`, it joins that server as soon as it is up.
+pub async fn launch(app: AppHandle, instance_id: String, server: Option<String>) -> Result<()> {
     let st = app.state::<AppState>();
     if st.running.lock().await.contains_key(&instance_id) {
         bail!("ALREADY_RUNNING");
@@ -278,19 +279,22 @@ pub async fn launch(app: AppHandle, instance_id: String) -> Result<()> {
     if !st.busy.lock().await.insert(instance_id.clone()) {
         bail!("BUSY");
     }
-    let result = launch_inner(&app, &st, &instance_id).await;
+    let result = launch_inner(&app, &st, &instance_id, server.as_deref()).await;
     st.busy.lock().await.remove(&instance_id);
     result
 }
 
-async fn launch_inner(app: &AppHandle, st: &AppState, instance_id: &str) -> Result<()> {
+async fn launch_inner(app: &AppHandle, st: &AppState, instance_id: &str, server: Option<&str>) -> Result<()> {
     let task = Task::new(app, Some(instance_id), "launch");
     let run = async {
         let store = crate::auth::load(st).await;
         let active = store.active.clone().context("NO_ACCOUNT")?;
         let account = crate::auth::ready_account(st, &active).await?;
         let mut inst = instances::get(st, instance_id).await?;
-        let prepared = prepare(st, &mut inst, Some(&account), &task).await?;
+        let mut prepared = prepare(st, &mut inst, Some(&account), &task).await?;
+        if let Some(s) = server {
+            prepared.args.extend(crate::servers::join_args(&inst.mc_version, s)?);
+        }
         task.stage("start");
         spawn_game(app.clone(), inst, prepared, &account).await
     };
@@ -339,6 +343,22 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
     let (kill_tx, kill_rx) = tokio::sync::oneshot::channel();
     st.running.lock().await.insert(id.clone(), RunningGame { pid, kill: Some(kill_tx) });
     let _ = app.emit("game-start", &id);
+    if st.settings.read().await.discord {
+        let loader = match inst.loader.as_str() {
+            "vanilla" => None,
+            "neoforge" => Some("NeoForge".to_string()),
+            l => Some(l[..1].to_uppercase() + &l[1..]),
+        };
+        crate::discord::start(crate::discord::Playing {
+            instance: id.clone(),
+            name: inst.name.clone(),
+            version: match loader {
+                Some(l) => format!("{} · {l}", inst.mc_version),
+                None => inst.mc_version.clone(),
+            },
+            since: now_ms() / 1000,
+        });
+    }
     // out of the way while the game runs: a minimized window draws nothing
     if minimize {
         if let Some(w) = app.get_webview_window("main") {
@@ -387,6 +407,7 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
         if stopped || status.is_some_and(|s| s.success()) {
             crate::logwin::close(&app, &id);
         }
+        crate::discord::stop(&id);
         let st = app.state::<AppState>();
         let none_left = {
             let mut running = st.running.lock().await;

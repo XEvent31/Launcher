@@ -30,6 +30,8 @@ pub struct Settings {
     pub minimize_on_launch: bool,
     /// Back up the worlds played in a session when the game closes.
     pub auto_backup: bool,
+    /// Show the game being played on the user's Discord profile.
+    pub discord: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +53,7 @@ impl Default for Settings {
             optimize: true,
             minimize_on_launch: true,
             auto_backup: true,
+            discord: true,
         }
     }
 }

@@ -129,13 +129,13 @@ export default function App() {
   }, [refreshInstances, dismissCrash, toast]);
 
   const play = useCallback(
-    (id: string) => {
+    (id: string, server: string | null = null) => {
       if (!accounts.some((a) => a.active)) {
         setDialog("accounts");
         return;
       }
       // errors are shown on the task row; toast keeps them visible elsewhere too
-      api.launch(id).catch(fail);
+      api.launch(id, server).catch(fail);
     },
     [accounts, fail],
   );

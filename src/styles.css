@@ -435,6 +435,9 @@ textarea.input { height: auto; padding: 8px 12px; resize: vertical; font-family:
 .dropzone span { color: var(--fg-2); font-size: 13px; }
 .row-sub .upd { color: var(--accent-text); }
 .world .world-icon { width: 48px; height: 48px; image-rendering: pixelated; }
+/* the server list: a name and an address to add, side by side */
+.server-add .input:first-child { flex: 0 1 200px; }
+.server-add .input:nth-child(2) { flex: 1 1 240px; }
 
 .tile-icon { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .bg-pick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; max-width: 760px; }
@@ -630,7 +633,8 @@ img.crisp { image-rendering: pixelated; }
 .shot-card-count { position: absolute; right: 8px; bottom: 8px; z-index: 1; padding: 2px 7px; border-radius: 6px; background: rgba(20, 20, 21, 0.7); font-size: 11px; line-height: 16px; color: var(--fg-2); pointer-events: none; }
 /* one screenshot over the whole window */
 .viewer { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(8, 8, 9, 0.92); animation: fade 200ms var(--ease) both; }
-.viewer img { max-width: calc(100vw - 176px); max-height: calc(100vh - 104px); border-radius: var(--r); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); animation: fade 240ms var(--ease) both; }
+.viewer img { max-width: calc(100vw - 176px); max-height: calc(100vh - 136px); margin-bottom: 32px; border-radius: var(--r); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); animation: fade 240ms var(--ease) both; }
 .viewer .slide-nav { position: fixed; }
-.viewer-count { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); font-size: 12px; color: var(--fg-2); }
+.viewer-bar { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; }
+.viewer-count { min-width: 56px; font-size: 12px; color: var(--fg-2); }
 .viewer-close { position: fixed; top: 16px; right: 16px; }

@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Instance, type Loader, type LoaderVersion, type McVersion } from "../lib/api";
 import { useApp } from "../lib/app";
 import { useT } from "../lib/i18n";
+import { importPack, PACK_EXTENSIONS } from "../lib/packs";
 import { LoaderIcon } from "./LoaderIcon";
 import { Dialog, LOADER_LABELS, Switch } from "./ui";
 
@@ -12,7 +13,7 @@ const LOADERS: Loader[] = ["vanilla", "fabric", "quilt", "forge", "neoforge"];
 
 /** Creates an instance, or with `edit` changes an existing one's version and loader. */
 export function NewInstance({ onClose, edit }: { onClose: () => void; edit?: Instance }) {
-  const { fail, refreshInstances, go, settings, select } = useApp();
+  const { fail, refreshInstances, go, settings, select, toast } = useApp();
   const t = useT();
   const [versions, setVersions] = useState<McVersion[]>(versionCache ?? []);
   const [snapshots, setSnapshots] = useState(settings.showSnapshots);
@@ -84,12 +85,12 @@ export function NewInstance({ onClose, edit }: { onClose: () => void; edit?: Ins
     }
   };
 
-  const importPack = async () => {
-    const path = await open({ multiple: false, filters: [{ name: "Modrinth", extensions: ["mrpack"] }] });
+  const pickPack = async () => {
+    const path = await open({ multiple: false, filters: [{ name: "Modpack", extensions: PACK_EXTENSIONS }] });
     if (typeof path !== "string") return;
     onClose();
     try {
-      const inst = await api.importMrpack(path);
+      const inst = await importPack(path, toast, t);
       await refreshInstances();
       select(inst.id);
       go({ name: "home" });
@@ -111,7 +112,7 @@ export function NewInstance({ onClose, edit }: { onClose: () => void; edit?: Ins
           </>
         ) : (
           <>
-            <button className="btn ghost" style={{ marginRight: "auto" }} onClick={importPack}>
+            <button className="btn ghost" style={{ marginRight: "auto" }} onClick={pickPack}>
               <FileUp size={16} strokeWidth={1.5} />
               {t("new.import")}
             </button>

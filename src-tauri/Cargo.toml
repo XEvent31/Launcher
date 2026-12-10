@@ -1,6 +1,6 @@
 [package]
 name = "kerto"
-version = "2.1.0"
+version = "2.2.0"
 description = "Minecraft launcher"
 edition = "2021"
 
@@ -36,6 +36,8 @@ regex = "1"
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
 tauri-plugin-single-instance = "2.5.5"
+arboard = "3.7.0"
+discord-rich-presence = "1.1.0"
 
 [profile.release]
 codegen-units = 1

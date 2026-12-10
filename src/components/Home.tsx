@@ -1,4 +1,4 @@
-import { AlertTriangle, FolderOpen, Globe, Package, Play, Plus, ScrollText, Settings2, Square, Upload, X } from "lucide-react";
+import { AlertTriangle, FolderOpen, Globe, Package, Play, Plus, ScrollText, Server, Settings2, Square, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -8,11 +8,13 @@ import { dropClaim } from "../lib/drop";
 import { formatPlayTime, useT, type Key } from "../lib/i18n";
 import { stageText, taskTitle } from "../lib/tasks";
 import { ShotCard } from "./Screenshots";
+import { ServersTab } from "./Servers";
+import { importPack, packsIn } from "../lib/packs";
 import { ContentTab, LogTab, openInstanceFolder, SettingsTab, WorldsTab } from "./Panels";
 import { backdropShade, backgroundKind, FadingBackdrop } from "./Backdrop";
 import { Progress, VersionTag } from "./ui";
 
-type Panel = "content" | "worlds" | "logs" | "settings";
+type Panel = "content" | "worlds" | "servers" | "logs" | "settings";
 
 function PlayButton({ inst }: { inst: Instance }) {
   const { running, tasks, play } = useApp();
@@ -156,7 +158,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
   const [slide, setSlide] = useState(0);
   // which way the last change went, for the card's slide-in
   const [dir, setDir] = useState<1 | -1>(1);
-  const shot = bg === "screenshot" && shots.length ? shots[slide % shots.length] : null;
+  const shot = bg === "screenshot" && shots.length ? convertFileSrc(shots[slide % shots.length]) : null;
   const [mods, setMods] = useState<number | null>(null);
   const task = instanceTask(tasks, inst.id);
   const isRunning = running.has(inst.id);
@@ -175,7 +177,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
     setSlide(0);
   }
 
-  // Files dropped on the window go into this instance; .mrpack becomes a new one.
+  // Files dropped on the window go into this instance; a modpack becomes a new one.
   useEffect(() => {
     const un = getCurrentWebview().onDragDropEvent(async (e) => {
       const h = handlers.current;
@@ -185,7 +187,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
       else if (e.payload.type === "drop") {
         setDragging(false);
         const paths = e.payload.paths;
-        const packs = paths.filter((p) => p.toLowerCase().endsWith(".mrpack"));
+        const packs = await packsIn(paths);
         const rest = paths.filter((p) => !packs.includes(p));
         try {
           if (rest.length) {
@@ -194,7 +196,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
             h.bumpContent();
           }
           for (const p of packs) {
-            const created = await api.importMrpack(p);
+            const created = await importPack(p, h.toast, h.t);
             await h.refreshInstances();
             h.select(created.id);
           }
@@ -212,7 +214,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
     let alive = true;
     api
       .screenshots(inst.id)
-      .then((s) => alive && setShots(s.map((p) => convertFileSrc(p))))
+      .then((s) => alive && setShots(s))
       .catch(() => alive && setShots([]));
     return () => {
       alive = false;
@@ -260,6 +262,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
   const tabs: { key: Panel; label: string; icon: typeof Package }[] = [
     { key: "content", label: t("instance.content"), icon: Package },
     { key: "worlds", label: t("instance.worlds"), icon: Globe },
+    { key: "servers", label: t("servers.title"), icon: Server },
     { key: "logs", label: t("instance.logs"), icon: ScrollText },
     { key: "settings", label: t("instance.settings"), icon: Settings2 },
   ];
@@ -272,7 +275,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
         </div>
         {backdropShade(bg, faces, shot, settings.backgroundImage) && <div className="shade" />}
         <div className="stage-text" key={inst.id}>
-          <ShotCard shots={shots} index={slide % Math.max(1, shots.length)} dir={dir} step={step} />
+          <ShotCard inst={inst} shots={shots} index={slide % Math.max(1, shots.length)} dir={dir} step={step} />
           <h1>{inst.name}</h1>
           <div className="stage-meta">
             <VersionTag inst={inst} />
@@ -303,6 +306,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
             <div className="sheet-body">
               {panel === "content" && <ContentTab inst={inst} onAdd={(kind) => go({ name: "discover", target: inst.id, kind })} />}
               {panel === "worlds" && <WorldsTab inst={inst} />}
+              {panel === "servers" && <ServersTab inst={inst} />}
               {panel === "logs" && <LogTab inst={inst} />}
               {panel === "settings" && <SettingsTab inst={inst} />}
             </div>

@@ -610,7 +610,7 @@ struct PackFile {
     file_size: Option<u64>,
 }
 
-fn safe_join(base: &Path, rel: &str) -> Result<PathBuf> {
+pub(crate) fn safe_join(base: &Path, rel: &str) -> Result<PathBuf> {
     let rel = Path::new(rel);
     if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
         bail!("unsafe path in modpack: {}", rel.display());
@@ -666,30 +666,31 @@ pub async fn install_mrpack(
     net::fetch_all(&st.http, dls, conc, |d, t| task.progress(d, t)).await?;
 
     task.stage("modpack:overrides");
-    let pack = pack.to_path_buf();
-    let game2 = game.clone();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(&pack)?)?;
-        for prefix in ["overrides/", "client-overrides/"] {
-            for i in 0..zip.len() {
-                let mut e = zip.by_index(i)?;
-                let name = e.name().to_string();
-                let Some(rel) = name.strip_prefix(prefix) else { continue };
-                if rel.is_empty() || e.is_dir() {
-                    continue;
-                }
-                let out = safe_join(&game2, rel)?;
-                if let Some(p) = out.parent() {
-                    std::fs::create_dir_all(p)?;
-                }
-                let mut f = std::fs::File::create(&out)?;
-                std::io::copy(&mut e, &mut f)?;
-            }
-        }
-        Ok(())
-    })
-    .await??;
+    let (pack, game2) = (pack.to_path_buf(), game.clone());
+    tokio::task::spawn_blocking(move || extract_overrides(&pack, &game2, &["overrides/", "client-overrides/"])).await??;
     Ok(inst)
+}
+
+/// Unpacks the files under these folders of a modpack into the game folder.
+pub(crate) fn extract_overrides(pack: &Path, game: &Path, prefixes: &[&str]) -> Result<()> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(pack)?)?;
+    for prefix in prefixes {
+        for i in 0..zip.len() {
+            let mut e = zip.by_index(i)?;
+            let name = e.name().to_string();
+            let Some(rel) = name.strip_prefix(prefix) else { continue };
+            if rel.is_empty() || e.is_dir() {
+                continue;
+            }
+            let out = safe_join(game, rel)?;
+            if let Some(p) = out.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            let mut f = std::fs::File::create(&out)?;
+            std::io::copy(&mut e, &mut f)?;
+        }
+    }
+    Ok(())
 }
 
 /// Downloads a modpack version from Modrinth and creates an instance from it.
