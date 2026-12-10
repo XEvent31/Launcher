@@ -134,7 +134,7 @@ pub async fn prepare(st: &AppState, inst: &mut Instance, account: Option<&Accoun
         ("user_properties", "{}".into()),
         ("version_type", v.kind.clone().unwrap_or_else(|| "release".into())),
         ("natives_directory", natives_dir.display().to_string()),
-        ("launcher_name", "tezgah".into()),
+        ("launcher_name", "kerto".into()),
         ("launcher_version", env!("CARGO_PKG_VERSION").into()),
         ("classpath", classpath.join(sep)),
         ("classpath_separator", sep.into()),
@@ -314,7 +314,7 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
             .iter()
             .map(|a| if a == &account.access_token && a.len() > 4 { "********".into() } else { a.clone() })
             .collect();
-        st.push_log(&id, format!("[tezgah] {} {}", p.java.display(), shown.join(" ")));
+        st.push_log(&id, format!("[kerto] {} {}", p.java.display(), shown.join(" ")));
     }
     let (optimize, minimize) = {
         let s = st.settings.read().await;

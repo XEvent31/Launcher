@@ -8,7 +8,7 @@ import { dropClaim } from "../lib/drop";
 import { formatPlayTime, useT } from "../lib/i18n";
 import { stageText, taskTitle } from "../lib/tasks";
 import { ContentTab, LogTab, openInstanceFolder, SettingsTab, WorldsTab } from "./Panels";
-import { Backdrop, backdropShade, backgroundKind } from "./Backdrop";
+import { backdropShade, backgroundKind, FadingBackdrop } from "./Backdrop";
 import { Progress, VersionTag } from "./ui";
 
 type Panel = "content" | "worlds" | "logs" | "settings";
@@ -74,6 +74,16 @@ function InstanceHome({ inst }: { inst: Instance }) {
   const [dragging, setDragging] = useState(false);
   const handlers = useRef({ toast, fail, bumpContent, refreshInstances, select, t });
   handlers.current = { toast, fail, bumpContent, refreshInstances, select, t };
+
+  // Another instance picked: this stays mounted so the backdrop can fade from
+  // the old picture to the new one; what belongs to one instance starts over.
+  const [shownId, setShownId] = useState(inst.id);
+  if (shownId !== inst.id) {
+    setShownId(inst.id);
+    setPanel(null);
+    setMods(null);
+    setDragging(false);
+  }
 
   // Files dropped on the window go into this instance; .mrpack becomes a new one.
   useEffect(() => {
@@ -141,10 +151,10 @@ function InstanceHome({ inst }: { inst: Instance }) {
     <div className="home">
       <div className="stage">
         <div className="backdrop">
-          <Backdrop kind={bg} faces={faces} shot={shot} image={settings.backgroundImage} />
+          <FadingBackdrop kind={bg} faces={faces} shot={shot} image={settings.backgroundImage} />
         </div>
         {backdropShade(bg, faces, shot, settings.backgroundImage) && <div className="shade" />}
-        <div className="stage-text">
+        <div className="stage-text" key={inst.id}>
           <h1>{inst.name}</h1>
           <div className="stage-meta">
             <VersionTag inst={inst} />
@@ -162,7 +172,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
           </div>
         )}
         {panel && (
-          <div className="sheet" key={panel}>
+          <div className="sheet" key={`${inst.id}-${panel}`}>
             <div className="sheet-head">
               <h2>{tabs.find((x) => x.key === panel)!.label}</h2>
               <span className="muted">{inst.name}</span>
@@ -224,7 +234,7 @@ function EmptyHome() {
     <div className="home">
       <div className="stage">
         <div className="backdrop">
-          <Backdrop kind="panorama" faces={faces} />
+          <FadingBackdrop kind="panorama" faces={faces} />
         </div>
         {faces.length === 6 && <div className="shade" />}
         <div className="stage-text">
@@ -248,5 +258,6 @@ export function Home() {
   const { instances, selected } = useApp();
   const inst = instances.find((i) => i.id === selected) ?? instances[0];
   if (!inst) return <EmptyHome />;
-  return <InstanceHome key={inst.id} inst={inst} />;
+  // not keyed by instance: the backdrop fades from one to the next (see InstanceHome)
+  return <InstanceHome inst={inst} />;
 }

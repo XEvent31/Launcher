@@ -16,6 +16,77 @@ fn enc(v: &Value) -> String {
     urlencoding::encode(&v.to_string()).into_owned()
 }
 
+/// A project's page: its description, gallery, links and who made it.
+pub async fn project_page(st: &AppState, id: &str) -> Result<crate::page::ProjectPage> {
+    use crate::page::{link, some_text, ProjectPage, Shot};
+    let id_enc = urlencoding::encode(id);
+    let (url, members_url) = (format!("{API}/project/{id_enc}"), format!("{API}/project/{id_enc}/members"));
+    let (project, members) = futures::join!(net::get_json::<Value>(&st.http, &url), net::get_json::<Value>(&st.http, &members_url));
+    let p = project?;
+    let strs = |v: &Value| -> Vec<String> {
+        v.as_array().map(|a| a.iter().filter_map(|s| s.as_str()).map(str::to_string).collect()).unwrap_or_default()
+    };
+
+    // the featured picture first, then in the order the author gave
+    let mut shots: Vec<&Value> = p["gallery"].as_array().map(|g| g.iter().collect()).unwrap_or_default();
+    shots.sort_by_key(|s| (s["featured"] != true, s["ordering"].as_i64().unwrap_or(0)));
+    let gallery = shots
+        .into_iter()
+        .filter_map(|s| {
+            // url is Modrinth's compressed copy, raw_url the picture as uploaded
+            let small = s["url"].as_str()?.to_string();
+            let raw = s["raw_url"].as_str().filter(|r| !r.is_empty()).map(str::to_string);
+            Some(Shot {
+                url: raw.unwrap_or_else(|| small.clone()),
+                preview: small.clone(),
+                thumb: small,
+                title: some_text(s["title"].as_str()),
+                description: some_text(s["description"].as_str()),
+            })
+        })
+        .collect();
+
+    let mut people: Vec<Value> = members.ok().and_then(|m: Value| m.as_array().cloned()).unwrap_or_default();
+    people.sort_by_key(|m| m["ordering"].as_i64().unwrap_or(0));
+    let authors = people.iter().filter_map(|m| m["user"]["username"].as_str()).map(str::to_string).collect();
+
+    let mut links: Vec<_> = [
+        link("source", p["source_url"].as_str()),
+        link("issues", p["issues_url"].as_str()),
+        link("wiki", p["wiki_url"].as_str()),
+        link("discord", p["discord_url"].as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(d) = p["donation_urls"].as_array().and_then(|d| d.first()) {
+        links.extend(link("donate", d["url"].as_str()));
+    }
+
+    let mut categories = strs(&p["categories"]);
+    categories.extend(strs(&p["additional_categories"]));
+    let slug = p["slug"].as_str().unwrap_or(id);
+    let kind = p["project_type"].as_str().unwrap_or("project");
+    Ok(ProjectPage {
+        source: "modrinth",
+        id: p["id"].as_str().unwrap_or(id).to_string(),
+        title: p["title"].as_str().unwrap_or("").to_string(),
+        summary: p["description"].as_str().unwrap_or("").to_string(),
+        body: p["body"].as_str().unwrap_or("").to_string(),
+        body_is_html: false,
+        icon: some_text(p["icon_url"].as_str()),
+        authors,
+        downloads: p["downloads"].as_u64().unwrap_or(0),
+        followers: p["followers"].as_u64(),
+        updated: p["updated"].as_str().unwrap_or("").to_string(),
+        categories,
+        loaders: strs(&p["loaders"]),
+        gallery,
+        links,
+        page: Some(format!("https://modrinth.com/{kind}/{slug}")),
+    })
+}
+
 pub async fn search(
     st: &AppState,
     query: &str,

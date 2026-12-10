@@ -2,13 +2,16 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Braces, Check, Download, ExternalLink, Globe, Layers, Package, Palette, Plus, Puzzle, RefreshCw, Search, Sun, X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ContentKind, type World, type WorldInstall } from "../lib/api";
 import { useApp, type DiscoverKind } from "../lib/app";
 import { formatCount, formatRelative, useT, type Key } from "../lib/i18n";
+import { Pager, ProjectView } from "./ProjectView";
 import { LOADER_LABELS, Segmented } from "./ui";
 
 const SORTS = ["relevance", "downloads", "follows", "newest", "updated"] as const;
+/** Results on one page. */
+const PAGE = 20;
 
 /** One result, from Modrinth or CurseForge. */
 interface Row {
@@ -60,6 +63,10 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
   const [worlds, setWorlds] = useState<World[]>([]);
   const [worldId, setWorldId] = useState(initialWorld ?? "");
   const [report, setReport] = useState<{ title: string; result: WorldInstall } | null>(null);
+  const [page, setPage] = useState(0);
+  // the result whose page is open, and where the list was scrolled to
+  const [open, setOpen] = useState<Row | null>(null);
+  const listScroll = useRef(0);
 
   const defaultTarget = useMemo(() => {
     if (initialTarget) return initialTarget;
@@ -94,7 +101,8 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
     }).catch(() => setWorlds([]));
   }, [isDatapack, target?.id]);
 
-  const search = async (offset: number) => {
+  const search = async (p: number) => {
+    const offset = p * PAGE;
     setLoading(true);
     try {
       let found: Row[];
@@ -118,10 +126,12 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
         }));
         count = r.total_hits;
       }
-      setRows((prev) => (offset === 0 ? found : prev.concat(found)));
+      setRows(found);
       setTotal(count);
+      setPage(p);
+      document.querySelector(".main")?.scrollTo({ top: 0 });
     } catch (e) {
-      if (offset === 0) setRows([]);
+      if (p === 0) setRows([]);
       fail(e);
     } finally {
       setLoading(false);
@@ -174,6 +184,51 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
       });
     }
   };
+
+  /** What a result offers: install it, or say it is installed. */
+  const actionFor = (row: Row) => {
+    const busy = installing.has(row.id);
+    if (kind === "modpack") {
+      return (
+        <button className="btn" disabled={busy} onClick={() => install(row)}>
+          <Plus size={16} strokeWidth={1.5} />
+          {busy ? t("discover.installing") : t("discover.newInstance")}
+        </button>
+      );
+    }
+    if (installed.has(row.id)) {
+      return (
+        <button className="btn ghost" disabled>
+          <Check size={16} strokeWidth={1.5} />
+          {t("discover.installed")}
+        </button>
+      );
+    }
+    return (
+      <button className="btn" disabled={busy || !target || (isDatapack && !worldId)} onClick={() => install(row)}>
+        <Download size={16} strokeWidth={1.5} />
+        {busy ? t("discover.installing") : t("discover.install")}
+      </button>
+    );
+  };
+
+  const openRow = (row: Row) => {
+    listScroll.current = document.querySelector(".main")?.scrollTop ?? 0;
+    setOpen(row);
+  };
+  const closeRow = useCallback(() => {
+    setOpen(null);
+    // back where the list was
+    requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: listScroll.current }));
+  }, []);
+
+  if (open) {
+    return (
+      <div className="page">
+        <ProjectView source={isWorld ? "curseforge" : "modrinth"} id={open.id} onBack={closeRow} action={actionFor(open)} />
+      </div>
+    );
+  }
 
   const targets = kind === "mod" ? instances.filter((i) => i.loader !== "vanilla") : instances;
   const kinds: DiscoverKind[] = ["mod", "modpack", "resourcepack", "shader", "datapack", "world"];
@@ -295,10 +350,10 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
       ) : (
         <div className="list">
           {rows.map((row) => {
-            const busy = installing.has(row.id);
-            const has = installed.has(row.id);
             return (
-              <div key={row.id} className="list-row result">
+              // the whole row opens the project's page; its button installs
+              <div key={row.id} className="list-row result open" role="button" tabIndex={0} onClick={() => openRow(row)}
+                onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && openRow(row)}>
                 {row.icon ? (
                   <img className="thumb" src={row.icon} alt="" loading="lazy" />
                 ) : (
@@ -316,34 +371,13 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
                     {row.blocked && <span><ExternalLink size={14} strokeWidth={1.5} />{t("world.byHand")}</span>}
                   </span>
                 </div>
-                <div className="row-side">
-                  {kind === "modpack" ? (
-                    <button className="btn" disabled={busy} onClick={() => install(row)}>
-                      <Plus size={16} strokeWidth={1.5} />
-                      {busy ? t("discover.installing") : t("discover.newInstance")}
-                    </button>
-                  ) : has ? (
-                    <button className="btn ghost" disabled>
-                      <Check size={16} strokeWidth={1.5} />
-                      {t("discover.installed")}
-                    </button>
-                  ) : (
-                    <button className="btn" disabled={busy || !target || (isDatapack && !worldId)} onClick={() => install(row)}>
-                      <Download size={16} strokeWidth={1.5} />
-                      {busy ? t("discover.installing") : t("discover.install")}
-                    </button>
-                  )}
-                </div>
+                <div className="row-side" onClick={(e) => e.stopPropagation()}>{actionFor(row)}</div>
               </div>
             );
           })}
         </div>
       )}
-      {rows.length < total && (
-        <div style={{ display: "flex", justifyContent: "center", marginTop: 16 }}>
-          <button className="btn" disabled={loading} onClick={() => search(rows.length)}>{t("more")}</button>
-        </div>
-      )}
+      <Pager page={page} pages={Math.ceil(total / PAGE)} busy={loading} onPage={search} />
     </div>
   );
 }

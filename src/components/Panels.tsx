@@ -11,6 +11,7 @@ import { api, type ContentItem, type ContentKind, type Instance, type InstanceFo
 import { useApp } from "../lib/app";
 import { formatBytes, formatRelative, useT } from "../lib/i18n";
 import { NewInstance } from "./NewInstance";
+import { ProjectView } from "./ProjectView";
 import { Segmented, Switch, VersionTag } from "./ui";
 
 export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: ContentKind) => void }) {
@@ -22,6 +23,8 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
   const [updates, setUpdates] = useState<Map<string, Update> | null>(null);
   const [checking, setChecking] = useState(false);
   const [updating, setUpdating] = useState(false);
+  // the Modrinth project whose page is open in place of the list
+  const [open, setOpen] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api.listContent(inst.id, kind).then(setItems).catch(fail);
@@ -71,6 +74,8 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
 
   const fileKey = (f: string) => f.replace(/\.disabled$/, "");
   const pending = updates?.size ?? 0;
+
+  if (open) return <ProjectView source="modrinth" id={open} onBack={() => setOpen(null)} />;
 
   return (
     <>
@@ -129,7 +134,11 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
             const known = !!item.meta?.projectId;
             const upd = updates?.get(fileKey(item.file));
             return (
-              <div key={item.file} className={`list-row ${item.enabled ? "" : "off"}`}>
+              // a file Modrinth knows opens its project's page
+              <div key={item.file} className={`list-row ${item.enabled ? "" : "off"} ${known ? "open" : ""}`}
+                role={known ? "button" : undefined} tabIndex={known ? 0 : undefined}
+                onClick={known ? () => setOpen(item.meta!.projectId) : undefined}
+                onKeyDown={known ? (e) => e.key === "Enter" && e.target === e.currentTarget && setOpen(item.meta!.projectId) : undefined}>
                 {item.meta?.iconUrl ? (
                   <img className="thumb" src={item.meta.iconUrl} alt="" loading="lazy" />
                 ) : (
@@ -150,7 +159,7 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
                     {!upd && (known ? item.file : t("instance.unknown"))}
                   </span>
                 </div>
-                <div className="row-side">
+                <div className="row-side" onClick={(e) => e.stopPropagation()}>
                   {upd && (
                     <button className="btn sm" disabled={updating} onClick={() => update([fileKey(item.file)])}>
                       {t("instance.update")}
@@ -270,7 +279,7 @@ export function WorldsTab({ inst }: { inst: Instance }) {
 }
 
 function lineClass(l: string) {
-  if (l.startsWith("[tezgah]")) return "meta";
+  if (l.startsWith("[kerto]")) return "meta";
   if (/\/(ERROR|FATAL)\]|Exception|^\s+at /.test(l)) return "error";
   if (/\/WARN\]/.test(l)) return "warn";
   return "";

@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn finds_by_size_and_hash_under_any_name() {
-        let dir = std::env::temp_dir().join(format!("tezgah-manual-{}", uuid::Uuid::new_v4().simple()));
+        let dir = std::env::temp_dir().join(format!("kerto-manual-{}", uuid::Uuid::new_v4().simple()));
         let (downloads, into) = (dir.join("dl"), dir.join("into"));
         std::fs::create_dir_all(&downloads).unwrap();
         std::fs::create_dir_all(&into).unwrap();

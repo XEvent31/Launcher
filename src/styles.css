@@ -1,4 +1,4 @@
-/* Tezgah: graphite workbench, one copper accent. Design pass follows unslop by @heydamir (CC BY 4.0). */
+/* Kerto: graphite workbench, one copper accent. Design pass follows unslop by @heydamir (CC BY 4.0). */
 :root {
   --bg-0: #0f0f10;
   --bg-1: #141415;
@@ -110,7 +110,10 @@ img { display: block; }
 .home { display: flex; flex-direction: column; height: 100%; }
 .stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--bg-0); }
 .backdrop { position: absolute; inset: 0; }
-.backdrop img { width: 100%; height: 100%; object-fit: cover; animation: fade 400ms var(--ease) both; }
+.backdrop img { width: 100%; height: 100%; object-fit: cover; }
+/* backdrops stacked while one changes into the next (see FadingBackdrop) */
+.backdrop-layer { position: absolute; inset: 0; }
+.backdrop-layer.fresh { animation: fade 500ms var(--ease) both; }
 .shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(12, 12, 13, 0.88), rgba(12, 12, 13, 0) 55%); }
 .stage-text { position: absolute; left: 48px; right: 48px; bottom: 40px; animation: enter 420ms var(--ease) both; }
 .stage-text h1 { font-size: 48px; line-height: 52px; font-weight: 500; letter-spacing: -0.02em; margin: 0 0 12px; max-width: 18ch; }
@@ -309,6 +312,8 @@ textarea.input { height: auto; padding: 8px 12px; resize: vertical; font-family:
 .list-row:last-child { border-bottom: 0; }
 .list-row:hover { background: #1c1c1e; }
 .list-row.off .row-title, .list-row.off .thumb { opacity: 0.45; }
+.list-row.open { cursor: pointer; }
+.list-row.open:focus-visible { outline: 2px solid var(--line-2); outline-offset: -2px; }
 .thumb { width: 36px; height: 36px; border-radius: var(--r-sm); background: var(--bg-3); flex: none; object-fit: cover; display: flex; align-items: center; justify-content: center; color: var(--fg-3); }
 .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .row-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -344,8 +349,8 @@ textarea.input { height: auto; padding: 8px 12px; resize: vertical; font-family:
 .result .thumb { width: 56px; height: 56px; border-radius: var(--r); }
 .result .row-title { font-size: 15px; }
 .result .desc { color: var(--fg-2); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.result .facts { display: flex; gap: 16px; margin-top: 8px; font-size: 12px; color: var(--fg-3); }
-.result .facts span { display: inline-flex; align-items: center; gap: 6px; }
+.result .facts, .project-title .facts { display: flex; gap: 16px; margin-top: 8px; font-size: 12px; color: var(--fg-3); }
+.result .facts span, .project-title .facts span { display: inline-flex; align-items: center; gap: 6px; }
 
 /* ---------- account + tasks ---------- */
 .avatar { width: 32px; height: 32px; border-radius: var(--r-sm); flex: none; background-color: var(--bg-3); position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--fg-2); font-weight: 500; }
@@ -506,3 +511,69 @@ button.cape-tile:hover { border-color: var(--line-2); }
 .acc-add-icon { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 6px; border: 1px dashed var(--line-2); }
 .acc-back { display: flex; align-items: center; gap: 8px; }
 .acc-back b { font-weight: 500; }
+
+/* a project's page, in place of the list it was opened from */
+.project { max-width: 920px; margin: 0 auto; display: flex; flex-direction: column; gap: 24px; }
+.project-bar { display: flex; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 2; padding: 8px 0; margin: -8px 0 -8px; background: var(--bg-1); }
+.project-loading { padding: 48px 0; }
+.project-head { display: flex; gap: 20px; align-items: flex-start; }
+.project-icon { width: 88px; height: 88px; flex: none; border-radius: var(--r-card); background: var(--bg-3); object-fit: cover; display: flex; align-items: center; justify-content: center; color: var(--fg-3); }
+.project-title { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.project-title h1 { margin: 0; font-size: 26px; line-height: 32px; font-weight: 600; letter-spacing: -0.01em; }
+.project-title p { margin: 4px 0 0; color: var(--fg-2); line-height: 22px; }
+.project-title .facts { margin-top: 6px; }
+.project-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.project-tags .tag { padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.project-links { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 16px; border-top: 1px solid var(--line); }
+
+.gallery { display: flex; flex-direction: column; gap: 10px; }
+.gallery-stage { position: relative; aspect-ratio: 16 / 9; border-radius: var(--r-card); overflow: hidden; background: var(--bg-0); border: 1px solid var(--line); }
+.gallery-stage img { width: 100%; height: 100%; object-fit: contain; animation: fade 200ms var(--ease) both; }
+.gallery-arrow {
+  position: absolute; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border-radius: 20px;
+  border: 1px solid var(--line-2); background: rgba(15, 15, 16, 0.72); color: var(--fg-1);
+  display: flex; align-items: center; justify-content: center; transition: background-color 140ms var(--ease);
+}
+.gallery-arrow:hover { background: rgba(35, 35, 37, 0.9); }
+.gallery-arrow.prev { left: 12px; }
+.gallery-arrow.next { right: 12px; }
+.gallery-count { position: absolute; right: 12px; bottom: 12px; padding: 2px 8px; border-radius: var(--r-sm); background: rgba(15, 15, 16, 0.72); font-size: 12px; color: var(--fg-2); }
+.gallery-caption { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+.gallery-caption b { font-weight: 500; }
+.gallery-caption span { color: var(--fg-3); }
+.gallery-thumbs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+.gallery-thumbs button { flex: none; width: 96px; height: 54px; padding: 0; border-radius: var(--r-sm); overflow: hidden; border: 1px solid var(--line); background: var(--bg-2); opacity: 0.6; transition: opacity 140ms var(--ease), border-color 140ms var(--ease); }
+.gallery-thumbs button:hover { opacity: 0.9; }
+.gallery-thumbs button.on { opacity: 1; border-color: rgba(237, 237, 237, 0.5); }
+.gallery-thumbs img { width: 100%; height: 100%; object-fit: cover; }
+
+/* a description as its author wrote it, in the launcher's type */
+.prose { color: var(--fg-2); font-size: 15px; line-height: 24px; overflow-wrap: anywhere; user-select: text; }
+.prose > :first-child { margin-top: 0; }
+.prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 { color: var(--fg-1); font-weight: 600; line-height: 1.3; margin: 28px 0 10px; }
+.prose h1 { font-size: 22px; } .prose h2 { font-size: 19px; } .prose h3 { font-size: 16px; } .prose h4, .prose h5, .prose h6 { font-size: 15px; }
+.prose p { margin: 0 0 14px; }
+.prose a { color: var(--accent-text); text-decoration: none; }
+.prose a:hover { text-decoration: underline; }
+.prose img { display: inline-block; max-width: 100%; height: auto; vertical-align: middle; border-radius: var(--r-sm); }
+.prose ul, .prose ol { margin: 0 0 14px; padding-left: 22px; }
+.prose li { margin: 2px 0; }
+.prose li > p { margin: 0; }
+.prose strong, .prose b { color: var(--fg-1); font-weight: 600; }
+.prose code { font-family: var(--mono); font-size: 13px; padding: 1px 5px; border-radius: 4px; background: var(--bg-3); color: var(--fg-1); }
+.prose pre { margin: 0 0 14px; padding: 12px 16px; overflow-x: auto; border-radius: var(--r); background: var(--bg-0); border: 1px solid var(--line); }
+.prose pre code { padding: 0; background: none; font-size: 12px; line-height: 18px; }
+.prose blockquote { margin: 0 0 14px; padding: 2px 0 2px 16px; border-left: 2px solid var(--line-2); color: var(--fg-3); }
+.prose hr { border: 0; border-top: 1px solid var(--line); margin: 24px 0; }
+.prose table { border-collapse: collapse; margin: 0 0 14px; display: block; overflow-x: auto; }
+.prose th, .prose td { padding: 6px 12px; border: 1px solid var(--line); text-align: left; }
+.prose th { color: var(--fg-1); font-weight: 500; background: var(--bg-2); }
+.prose details { margin: 0 0 14px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--r); }
+.prose summary { cursor: pointer; color: var(--fg-1); }
+.prose [align="center"], .prose center { text-align: center; }
+.prose [align="right"] { text-align: right; }
+
+.pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 20px; color: var(--fg-2); font-size: 13px; }
+
+/* a picture shown well above its own size: crisp pixels instead of a blur (see lib/hd.ts) */
+img.crisp { image-rendering: pixelated; }

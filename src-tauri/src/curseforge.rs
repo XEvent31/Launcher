@@ -127,6 +127,62 @@ pub async fn search_worlds(st: &AppState, query: &str, game_version: Option<&str
     Ok(WorldResults { hits, total })
 }
 
+/// A project's page: its description (HTML), screenshots, links and authors.
+pub async fn project_page(st: &AppState, mod_id: u64) -> Result<crate::page::ProjectPage> {
+    use crate::page::{link, some_text, ProjectPage, Shot};
+    let (path, desc_path) = (format!("/mods/{mod_id}"), format!("/mods/{mod_id}/description"));
+    let (project, description) = futures::join!(get(st, &path), get(st, &desc_path));
+    let p = &project?["data"];
+    let names = |v: &Value, key: &str| -> Vec<String> {
+        v.as_array().map(|a| a.iter().filter_map(|x| x[key].as_str()).map(str::to_string).collect()).unwrap_or_default()
+    };
+    let gallery = p["screenshots"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|s| {
+                    let url = s["url"].as_str()?.to_string();
+                    let thumb = s["thumbnailUrl"].as_str().unwrap_or(&url).to_string();
+                    Some(Shot {
+                        preview: thumb.clone(),
+                        thumb,
+                        url,
+                        title: some_text(s["title"].as_str()),
+                        description: some_text(s["description"].as_str()),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let links = [
+        link("source", p["links"]["sourceUrl"].as_str()),
+        link("issues", p["links"]["issuesUrl"].as_str()),
+        link("wiki", p["links"]["wikiUrl"].as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Ok(ProjectPage {
+        source: "curseforge",
+        id: mod_id.to_string(),
+        title: p["name"].as_str().unwrap_or("").to_string(),
+        summary: p["summary"].as_str().unwrap_or("").to_string(),
+        body: description.ok().and_then(|d| d["data"].as_str().map(str::to_string)).unwrap_or_default(),
+        body_is_html: true,
+        // the full logo: the page shows it larger than the list's thumbnail
+        icon: some_text(p["logo"]["url"].as_str()).or_else(|| some_text(p["logo"]["thumbnailUrl"].as_str())),
+        authors: names(&p["authors"], "name"),
+        downloads: p["downloadCount"].as_f64().unwrap_or(0.0) as u64,
+        followers: None,
+        updated: p["dateModified"].as_str().unwrap_or("").to_string(),
+        categories: names(&p["categories"], "name"),
+        loaders: vec![],
+        gallery,
+        links,
+        page: some_text(p["links"]["websiteUrl"].as_str()),
+    })
+}
+
 // ---- files ----
 
 async fn files(st: &AppState, mod_id: u64, game_version: Option<&str>, loader: Option<u32>) -> Result<Vec<Value>> {

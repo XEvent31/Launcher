@@ -9,6 +9,7 @@ mod manual;
 mod modrinth;
 mod mojang;
 mod net;
+mod page;
 mod perf;
 mod paths;
 mod skins;
@@ -727,6 +728,16 @@ async fn remove_account(st: State<'_, AppState>, uuid: String) -> R<Vec<auth::Ac
 // ---- Modrinth ----
 
 #[tauri::command]
+async fn mr_project(st: State<'_, AppState>, id: String) -> R<page::ProjectPage> {
+    modrinth::project_page(&st, &id).await.map_err(err)
+}
+
+#[tauri::command]
+async fn cf_project(st: State<'_, AppState>, id: u64) -> R<page::ProjectPage> {
+    curseforge::project_page(&st, id).await.map_err(err)
+}
+
+#[tauri::command]
 async fn mr_search(
     st: State<'_, AppState>,
     query: String,
@@ -980,6 +991,7 @@ async fn add_files(st: State<'_, AppState>, id: String, paths: Vec<String>) -> R
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    paths::adopt_old_name();
     let paths = paths::Paths::new();
     let settings: Settings = std::fs::read(paths.settings_file())
         .ok()
@@ -1027,6 +1039,8 @@ pub fn run() {
             set_active_account,
             remove_account,
             mr_search,
+            mr_project,
+            cf_project,
             mr_install,
             mr_install_modpack,
             mr_install_datapack,

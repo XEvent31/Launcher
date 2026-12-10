@@ -1,8 +1,8 @@
-# Tezgah
+# Kerto
 
 Minecraft launcher: instance'lar, Vanilla / Fabric / Quilt / Forge / NeoForge, Modrinth'ten mod, modpack, kaynak paketi ve shader kurulumu, Microsoft ve çevrimdışı hesaplar.
 
-Tauri 2 (Rust) + React. Veriler `%APPDATA%\Tezgah` altında.
+Tauri 2 (Rust) + React. Veriler `%APPDATA%\Kerto` altında.
 
 ## Geliştirme
 
@@ -16,7 +16,7 @@ Git Bash'teki `link.exe`, MSVC linker'ını gölgelediği için Rust derlemesi P
 
 ## Microsoft girişi
 
-Varsayılan: Microsoft'un kendi giriş sayfası (login.live.com) Tezgah içinde ayrı bir pencerede açılır ve resmi Minecraft Launcher'ın genel client ID'siyle (`00000000402b5328`) giriş yapılır. Ayar gerekmez. Bu kimlik Mojang'ın kendi launcher'ına ait; kişisel kullanım içindir, Tezgah dağıtılırsa Mojang bu yolu engelleyebilir.
+Varsayılan: Microsoft'un kendi giriş sayfası (login.live.com) Kerto içinde ayrı bir pencerede açılır ve resmi Minecraft Launcher'ın genel client ID'siyle (`00000000402b5328`) giriş yapılır. Ayar gerekmez. Bu kimlik Mojang'ın kendi launcher'ına ait; kişisel kullanım içindir, Kerto dağıtılırsa Mojang bu yolu engelleyebilir.
 
 İsteğe bağlı: Ayarlar > Microsoft girişi alanına Mojang onaylı kendi Azure uygulamanın ID'si yazılırsa giriş sistem tarayıcısında yapılır (authorization code + PKCE, dönüş `http://localhost:<port>`):
 

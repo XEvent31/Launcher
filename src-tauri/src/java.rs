@@ -71,8 +71,10 @@ pub async fn ensure_runtime(
     progress: impl Fn(u64, u64),
 ) -> Result<PathBuf> {
     let dir = st.paths.runtimes().join(component);
-    let marker = dir.join(".tezgah-complete");
-    if marker.exists() && java_bin(&dir, true).exists() {
+    let marker = dir.join(".kerto-complete");
+    // runtimes downloaded before the rename carry the old marker
+    let done = marker.exists() || dir.join(".tezgah-complete").exists();
+    if done && java_bin(&dir, true).exists() {
         return Ok(dir);
     }
     let all: HashMap<String, HashMap<String, Vec<RuntimeEntry>>> = net::get_json_cached(

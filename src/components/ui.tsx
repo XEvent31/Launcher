@@ -103,8 +103,8 @@ export const LOADER_LABELS: Record<string, string> = {
   neoforge: "NeoForge",
 };
 
-/** The signature detail: version and loader set in mono, e.g. `1.21.4 · fabric 0.16.9` */
-export function VersionTag({ inst }: { inst: Pick<Instance, "mcVersion" | "loader" | "loaderVersion"> }) {
+/** The signature detail: version and loader set in mono, e.g. `1.21.4 · fabric`; the loader's own version is left out */
+export function VersionTag({ inst }: { inst: Pick<Instance, "mcVersion" | "loader"> }) {
   return (
     <span className="tag">
       {inst.mcVersion}
@@ -112,7 +112,6 @@ export function VersionTag({ inst }: { inst: Pick<Instance, "mcVersion" | "loade
         <>
           <span className="sep">·</span>
           {LOADER_NAMES[inst.loader]}
-          {inst.loaderVersion ? ` ${inst.loaderVersion}` : ""}
         </>
       )}
     </span>

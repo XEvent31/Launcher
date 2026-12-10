@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Tezgah",
+  "productName": "Kerto",
   "version": "0.1.0",
-  "identifier": "app.tezgah.launcher",
+  "identifier": "app.kerto.launcher",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Tezgah",
+        "title": "Kerto",
         "width": 1280,
         "height": 800,
         "minWidth": 980,
@@ -25,11 +25,11 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$DATA/Tezgah/instances/**",
-          "$DATA/Tezgah/backgrounds/**",
-          "$DATA/Tezgah/assets/objects/**",
-          "$DATA/Tezgah/cache/skins/**",
-          "$DATA/Tezgah/skins/**"
+          "$DATA/Kerto/instances/**",
+          "$DATA/Kerto/backgrounds/**",
+          "$DATA/Kerto/assets/objects/**",
+          "$DATA/Kerto/cache/skins/**",
+          "$DATA/Kerto/skins/**"
         ]
       }
     }

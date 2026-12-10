@@ -411,13 +411,13 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 
 fn result_page(lang: &str, ok: bool) -> String {
     let (title, body) = match (lang, ok) {
-        ("tr", true) => ("Giriş alındı", "Bu sekmeyi kapatıp Tezgah'a dönebilirsin."),
-        ("tr", false) => ("Giriş tamamlanmadı", "Tezgah'a dönüp tekrar deneyebilirsin."),
-        (_, true) => ("Signed in", "You can close this tab and return to Tezgah."),
-        (_, false) => ("Sign in did not finish", "Return to Tezgah and try again."),
+        ("tr", true) => ("Giriş alındı", "Bu sekmeyi kapatıp Kerto'ya dönebilirsin."),
+        ("tr", false) => ("Giriş tamamlanmadı", "Kerto'ya dönüp tekrar deneyebilirsin."),
+        (_, true) => ("Signed in", "You can close this tab and return to Kerto."),
+        (_, false) => ("Sign in did not finish", "Return to Kerto and try again."),
     };
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Tezgah</title></head>\
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Kerto</title></head>\
          <body style=\"margin:0;height:100vh;display:flex;align-items:center;justify-content:center;\
          background:#141415;color:#ededed;font:15px system-ui,sans-serif\">\
          <div style=\"text-align:center\"><h1 style=\"font-weight:500;font-size:24px;margin:0 0 8px\">{title}</h1>\
@@ -552,7 +552,7 @@ pub async fn browser_login(st: &AppState) -> Result<Account> {
 
 // ---- Microsoft sign in without an own Azure app ----
 //
-// Microsoft's own sign-in page (login.live.com) opens in a Tezgah window, under
+// Microsoft's own sign-in page (login.live.com) opens in a Kerto window, under
 // the public client ID the official Minecraft Launcher uses. Microsoft ends the
 // sign in on oauth20_desktop.srf, which the window catches before it loads.
 

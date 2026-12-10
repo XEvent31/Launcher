@@ -169,6 +169,28 @@ export interface ManualDownload {
   done: boolean;
 }
 
+/** A project's page, from Modrinth or CurseForge. */
+export interface ProjectPage {
+  source: "modrinth" | "curseforge";
+  id: string;
+  title: string;
+  summary: string;
+  /** Markdown from Modrinth, HTML from CurseForge */
+  body: string;
+  bodyIsHtml: boolean;
+  icon: string | null;
+  authors: string[];
+  downloads: number;
+  followers: number | null;
+  updated: string;
+  categories: string[];
+  loaders: string[];
+  /** url is the largest copy, preview a smaller one shown while it loads */
+  gallery: { url: string; preview: string; thumb: string; title: string | null; description: string | null }[];
+  links: { kind: "source" | "issues" | "wiki" | "discord" | "donate"; url: string }[];
+  page: string | null;
+}
+
 export interface SearchResult {
   hits: SearchHit[];
   offset: number;
@@ -234,6 +256,8 @@ export const api = {
   installModpack: (projectId: string, title: string) => invoke<Instance>("mr_install_modpack", { projectId, title }),
   installDatapack: (instanceId: string, world: string, projectId: string, title: string) =>
     invoke<string>("mr_install_datapack", { instanceId, world, projectId, title }),
+  mrProject: (id: string) => invoke<ProjectPage>("mr_project", { id }),
+  cfProject: (id: number) => invoke<ProjectPage>("cf_project", { id }),
   cfSearchWorlds: (query: string, gameVersion: string | null, offset: number, sort: string) =>
     invoke<{ hits: WorldHit[]; total: number }>("cf_search_worlds", { query, gameVersion, offset, sort }),
   cfInstallWorld: (instanceId: string, modId: number, title: string) =>

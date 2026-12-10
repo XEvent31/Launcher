@@ -25,9 +25,9 @@ export default function App() {
   const [tasks, setTasks] = useState<TaskEvent[]>([]);
   const [running, setRunning] = useState<Set<string>>(new Set());
   const [route, setRoute] = useState<Route>({ name: "home" });
-  const [selected, setSelected] = useState<string | null>(() => localStorage.getItem("tezgah.selected"));
+  const [selected, setSelected] = useState<string | null>(() => localStorage.getItem("kerto.selected") ?? localStorage.getItem("tezgah.selected"));
   const select = useCallback((id: string) => {
-    localStorage.setItem("tezgah.selected", id);
+    localStorage.setItem("kerto.selected", id);
     setSelected(id);
   }, []);
   const [dialog, setDialog] = useState<"new" | "accounts" | null>(null);
