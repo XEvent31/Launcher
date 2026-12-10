@@ -1,4 +1,6 @@
 mod auth;
+mod backups;
+mod crash;
 mod curseforge;
 mod instances;
 mod java;
@@ -617,7 +619,7 @@ async fn instance_screenshots(st: State<'_, AppState>, id: String) -> R<Vec<Stri
         }
     }
     shots.sort_by(|a, b| b.0.cmp(&a.0));
-    Ok(shots.into_iter().take(12).map(|(_, p)| p.display().to_string()).collect())
+    Ok(shots.into_iter().take(60).map(|(_, p)| p.display().to_string()).collect())
 }
 
 #[tauri::command]
@@ -979,6 +981,59 @@ async fn delete_world(st: State<'_, AppState>, id: String, folder: String) -> R<
 }
 
 #[tauri::command]
+async fn list_backups(st: State<'_, AppState>, id: String) -> R<Vec<backups::Backup>> {
+    let paths = st.paths.clone();
+    tokio::task::spawn_blocking(move || backups::list(&paths, &id)).await.map_err(err)
+}
+
+/// Runs a blocking backup job as a visible task, refused while the game is open.
+async fn backup_job<T: Send + 'static>(
+    app: &AppHandle,
+    st: &AppState,
+    id: &str,
+    title: &str,
+    job: impl FnOnce(&paths::Paths, &dyn Fn(u64, u64)) -> anyhow::Result<T> + Send + 'static,
+) -> R<T> {
+    if st.running.lock().await.contains_key(id) {
+        return Err("GAME_OPEN".into());
+    }
+    let task = Task::new(app, Some(id), title);
+    task.stage(title);
+    let (paths, t) = (st.paths.clone(), task.clone());
+    let result = tokio::task::spawn_blocking(move || job(&paths, &|d, n| t.progress(d, n)))
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|r| r);
+    match result {
+        Ok(v) => {
+            task.finish();
+            Ok(v)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+async fn backup_world(app: AppHandle, st: State<'_, AppState>, id: String, folder: String) -> R<backups::Backup> {
+    let i = id.clone();
+    backup_job(&app, &st, &id, "backup", move |p, prog| backups::backup(p, &i, &folder, prog)).await
+}
+
+#[tauri::command]
+async fn restore_backup(app: AppHandle, st: State<'_, AppState>, id: String, world: String, file: String) -> R<()> {
+    let i = id.clone();
+    backup_job(&app, &st, &id, "restore", move |p, prog| backups::restore(p, &i, &world, &file, prog)).await
+}
+
+#[tauri::command]
+async fn delete_backup(st: State<'_, AppState>, id: String, world: String, file: String) -> R<()> {
+    backups::delete(&st.paths, &id, &world, &file).map_err(err)
+}
+
+#[tauri::command]
 async fn add_files(st: State<'_, AppState>, id: String, paths: Vec<String>) -> R<Vec<String>> {
     let kinds = instances::add_files(&st, &id, paths).await.map_err(err)?;
     for k in ["mods", "resourcepacks", "shaderpacks"] {
@@ -1012,8 +1067,18 @@ pub fn run() {
         accounts_lock: Default::default(),
     };
     tauri::Builder::default()
+        // opened again while running: no second Kerto, the open one comes to the front
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             get_settings,
@@ -1061,6 +1126,10 @@ pub fn run() {
             update_content,
             list_worlds,
             delete_world,
+            list_backups,
+            backup_world,
+            restore_backup,
+            delete_backup,
             add_files,
             set_background_image,
             panorama,

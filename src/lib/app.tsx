@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { Account, ContentKind, Instance, Settings, TaskEvent } from "./api";
+import type { Account, ContentKind, Crash, Instance, Settings, TaskEvent } from "./api";
 
 /** What Discover can find: Modrinth content and modpacks, datapacks for one world, CurseForge worlds. */
 export type DiscoverKind = ContentKind | "modpack" | "datapack" | "world";
@@ -31,6 +31,11 @@ export interface AppCtx {
   contentRev: number;
   bumpContent: () => void;
   play: (id: string) => void;
+  /** the last crash of each instance, until dismissed or played again */
+  crashes: Map<string, Crash>;
+  dismissCrash: (id: string) => void;
+  /** looks for a newer Kerto; manual says the result even when there is none */
+  checkUpdate: (manual: boolean) => Promise<void>;
 }
 
 export const AppContext = createContext<AppCtx>(null as unknown as AppCtx);

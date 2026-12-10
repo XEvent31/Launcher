@@ -114,6 +114,20 @@ img { display: block; }
 /* backdrops stacked while one changes into the next (see FadingBackdrop) */
 .backdrop-layer { position: absolute; inset: 0; }
 .backdrop-layer.fresh { animation: fade 500ms var(--ease) both; }
+.backdrop img.shot { animation: drift 16s ease-out both; }
+@keyframes drift { from { transform: scale(1.08); } }
+.playing .backdrop img.shot { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .backdrop img.shot { animation: none; } }
+/* round arrow buttons over a picture (the screenshot viewer) */
+.slide-nav {
+  position: absolute; top: 50%; z-index: 2; transform: translateY(-50%);
+  width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(20, 20, 21, 0.6); border: 1px solid var(--line-2); color: var(--fg-1); cursor: pointer;
+  transition: background-color 140ms var(--ease);
+}
+.slide-nav:hover { background: rgba(20, 20, 21, 0.9); }
+.slide-nav.prev { left: 20px; }
+.slide-nav.next { right: 20px; }
 .shade { position: absolute; inset: 0; background: linear-gradient(to top, rgba(12, 12, 13, 0.88), rgba(12, 12, 13, 0) 55%); }
 .stage-text { position: absolute; left: 48px; right: 48px; bottom: 40px; animation: enter 420ms var(--ease) both; }
 .stage-text h1 { font-size: 48px; line-height: 52px; font-weight: 500; letter-spacing: -0.02em; margin: 0 0 12px; max-width: 18ch; }
@@ -121,6 +135,17 @@ img { display: block; }
 .stage-meta .tag { font-size: 13px; color: var(--fg-1); }
 .side-tasks { position: absolute; top: 20px; right: 20px; width: 300px; display: flex; flex-direction: column; gap: 8px; z-index: 2; }
 .side-tasks .task { background: rgba(20, 20, 21, 0.94); }
+/* why the game crashed, over the scene until dismissed */
+.crash-card {
+  position: absolute; top: 20px; left: 48px; width: 420px; max-width: calc(100% - 400px); z-index: 2;
+  display: flex; flex-direction: column; gap: 12px; padding: 14px 16px;
+  background: rgba(20, 20, 21, 0.94); border: 1px solid rgba(229, 72, 77, 0.35); border-radius: var(--r);
+  animation: enter 300ms var(--ease) both;
+}
+.crash-head { display: flex; align-items: center; gap: 8px; color: var(--neg); }
+.crash-head b { font-weight: 500; font-size: 14px; color: var(--fg-1); }
+.crash-card p { margin: 0; font-size: 13px; line-height: 20px; color: var(--fg-2); }
+.crash-card .crash-detail { font-size: 12px; line-height: 18px; color: var(--fg-3); overflow-wrap: anywhere; }
 
 .bar {
   flex: none; height: 84px;
@@ -395,6 +420,8 @@ textarea.input { height: auto; padding: 8px 12px; resize: vertical; font-family:
 .toast.error svg { color: var(--neg); }
 .toast.ok svg { color: var(--pos); }
 .toast p { margin: 0; flex: 1; user-select: text; }
+.toast.update { align-items: center; }
+.toast.update > svg { margin-top: 0; color: var(--accent-text); }
 
 .dropzone {
   position: absolute; inset: 24px; z-index: 6;
@@ -577,3 +604,33 @@ button.cape-tile:hover { border-color: var(--line-2); }
 
 /* a picture shown well above its own size: crisp pixels instead of a blur (see lib/hd.ts) */
 img.crisp { image-rendering: pixelated; }
+
+/* the instance's screenshots on its home screen, above its name: one card, in turn */
+.shot-card {
+  position: relative; width: 320px; max-width: 100%; aspect-ratio: 16 / 9; margin-bottom: 24px; overflow: hidden;
+  background: var(--bg-2); border: 1px solid rgba(237, 237, 237, 0.16); border-radius: var(--r-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+}
+.shot-card-pics { position: absolute; inset: 0; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.shot-card-pics img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.shot-card-pics img.in.fwd { animation: card-in-fwd 600ms var(--ease) both; }
+.shot-card-pics img.in.back { animation: card-in-back 600ms var(--ease) both; }
+@keyframes card-in-fwd { from { opacity: 0; transform: translateX(16%) scale(1.04); } }
+@keyframes card-in-back { from { opacity: 0; transform: translateX(-16%) scale(1.04); } }
+@media (prefers-reduced-motion: reduce) { .shot-card-pics img.in { animation: fade 300ms both; } }
+.shot-card-nav {
+  position: absolute; top: 50%; z-index: 1; transform: translateY(-50%);
+  width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  background: rgba(20, 20, 21, 0.7); border: 1px solid var(--line-2); color: var(--fg-1);
+  transition: background-color 140ms var(--ease);
+}
+.shot-card-nav:hover { background: rgba(20, 20, 21, 0.95); }
+.shot-card-nav.prev { left: 8px; }
+.shot-card-nav.next { right: 8px; }
+.shot-card-count { position: absolute; right: 8px; bottom: 8px; z-index: 1; padding: 2px 7px; border-radius: 6px; background: rgba(20, 20, 21, 0.7); font-size: 11px; line-height: 16px; color: var(--fg-2); pointer-events: none; }
+/* one screenshot over the whole window */
+.viewer { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(8, 8, 9, 0.92); animation: fade 200ms var(--ease) both; }
+.viewer img { max-width: calc(100vw - 176px); max-height: calc(100vh - 104px); border-radius: var(--r); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); animation: fade 240ms var(--ease) both; }
+.viewer .slide-nav { position: fixed; }
+.viewer-count { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); font-size: 12px; color: var(--fg-2); }
+.viewer-close { position: fixed; top: 16px; right: 16px; }

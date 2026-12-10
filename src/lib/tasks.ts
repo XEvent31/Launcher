@@ -9,7 +9,7 @@ export function taskTitle(t: T, task: TaskEvent, instName?: string): string {
   if (kind === "launch") return instName ? `${t("tasks.launch")} · ${instName}` : t("tasks.launch");
   if (kind === "install") return instName ? `${t("tasks.install")} · ${instName}` : t("tasks.install");
   if (kind === "modpack" && rest === "import") return t("tasks.import");
-  if (kind === "duplicate" || kind === "export" || kind === "update") {
+  if (kind === "duplicate" || kind === "export" || kind === "update" || kind === "backup" || kind === "restore" || kind === "autobackup") {
     const label = t(`tasks.${kind}` as Key);
     return instName ? `${label} · ${instName}` : label;
   }

@@ -120,7 +120,8 @@ export function Backdrop({
   shot?: string | null;
   image?: string | null;
 }) {
-  if (kind === "screenshot" && shot) return <img src={shot} alt="" />;
+  // a screenshot drifts slowly closer while it is shown
+  if (kind === "screenshot" && shot) return <img className="shot" src={shot} alt="" />;
   if (kind === "custom" && image) return <img src={convertFileSrc(image)} alt="" />;
   if ((kind === "panorama" || kind === "screenshot") && faces.length === 6) return <Panorama faces={faces} />;
   return null;

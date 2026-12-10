@@ -128,7 +128,8 @@ pub async fn duplicate(st: &AppState, id: &str, name: &str, progress: impl Fn(u6
     .await??;
     let total = files.len() as u64;
     for (i, rel) in files.iter().enumerate() {
-        if rel.starts_with("minecraft/logs") || rel.starts_with("minecraft/crash-reports") {
+        // logs, crash reports and world backups stay with the original
+        if rel.starts_with("minecraft/logs") || rel.starts_with("minecraft/crash-reports") || rel.starts_with("backups/") {
             continue;
         }
         let dest = to.join(rel);

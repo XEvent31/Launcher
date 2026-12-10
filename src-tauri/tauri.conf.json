@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Kerto",
-  "version": "0.1.0",
+  "version": "2.1.0",
   "identifier": "app.kerto.launcher",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -44,6 +44,18 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc3NkQ2MDE3RTk3Qjk3NzYKUldSMmwzdnBGMkJ0ZDVJSlowcVAwUnNCbmpNaG5rY3l0c21QWFFhblhzdzlEb1MvWGRtRmxwZmsK",
+      "endpoints": [
+        "https://github.com/XEVENT31/Launcher/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

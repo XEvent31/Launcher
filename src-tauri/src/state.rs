@@ -19,6 +19,8 @@ pub struct Settings {
     /// Home backdrop for every instance: panorama, screenshot, plain or custom.
     pub background: String,
     pub background_image: Option<String>,
+    /// Seconds each screenshot of the screenshot backdrop stays; 0 keeps one until changed by hand.
+    pub slide_seconds: u32,
     /// Show the game's log on a second screen while it runs, when there is one.
     pub log_window: bool,
     /// Run the game better without mods: tuned garbage collector, higher
@@ -26,6 +28,8 @@ pub struct Settings {
     pub optimize: bool,
     /// Minimize the launcher while a game runs, and bring it back after.
     pub minimize_on_launch: bool,
+    /// Back up the worlds played in a session when the game closes.
+    pub auto_backup: bool,
 }
 
 impl Default for Settings {
@@ -42,9 +46,11 @@ impl Default for Settings {
             curseforge_key: String::new(),
             background: "panorama".into(),
             background_image: None,
+            slide_seconds: 8,
             log_window: true,
             optimize: true,
             minimize_on_launch: true,
+            auto_backup: true,
         }
     }
 }

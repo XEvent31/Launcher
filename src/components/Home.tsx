@@ -1,12 +1,13 @@
-import { FolderOpen, Globe, Package, Play, Plus, ScrollText, Settings2, Square, Upload, X } from "lucide-react";
+import { AlertTriangle, FolderOpen, Globe, Package, Play, Plus, ScrollText, Settings2, Square, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { api, type Instance } from "../lib/api";
+import { api, type Crash, type Instance } from "../lib/api";
 import { instanceTask, useApp } from "../lib/app";
 import { dropClaim } from "../lib/drop";
-import { formatPlayTime, useT } from "../lib/i18n";
+import { formatPlayTime, useT, type Key } from "../lib/i18n";
 import { stageText, taskTitle } from "../lib/tasks";
+import { ShotCard } from "./Screenshots";
 import { ContentTab, LogTab, openInstanceFolder, SettingsTab, WorldsTab } from "./Panels";
 import { backdropShade, backgroundKind, FadingBackdrop } from "./Backdrop";
 import { Progress, VersionTag } from "./ui";
@@ -61,13 +62,101 @@ function SideTasks({ exclude }: { exclude?: string }) {
   );
 }
 
+/** Why the game crashed, in plain words, with the fix when there is one. */
+function CrashCard({ inst, crash, open }: { inst: Instance; crash: Crash; open: (p: Panel) => void }) {
+  const { settings, refreshInstances, toast, fail, dismissCrash, bumpContent } = useApp();
+  const t = useT();
+  const [working, setWorking] = useState(false);
+  const memory = inst.memoryMb ?? settings.memoryMb;
+  const mods = crash.mods.join(", ");
+
+  const run = async (work: () => Promise<void>) => {
+    setWorking(true);
+    try {
+      await work();
+      dismissCrash(inst.id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setWorking(false);
+    }
+  };
+  const setInstance = (patch: Partial<Instance>) =>
+    run(async () => {
+      await api.updateInstance({ ...inst, ...patch });
+      await refreshInstances();
+      toast("ok", t("saved"));
+    });
+
+  // the one button that fixes it, when Kerto can
+  let fix: { label: string; action: () => void } | null = null;
+  if (crash.code === "memory" && memory < 16384) {
+    const mb = Math.min(16384, memory + 2048);
+    fix = { label: t("crash.fix.memory", { mb }), action: () => setInstance({ memoryMb: mb }) };
+  } else if (crash.code === "memoryReserve" && memory > 1024) {
+    const mb = Math.max(1024, Math.floor(memory / 2 / 512) * 512);
+    fix = { label: t("crash.fix.memory", { mb }), action: () => setInstance({ memoryMb: mb }) };
+  } else if (crash.code === "java" && inst.javaPath) {
+    fix = { label: t("crash.fix.java"), action: () => setInstance({ javaPath: null }) };
+  } else if (crash.code === "missingDep") {
+    fix = {
+      label: t("crash.fix.install"),
+      action: () =>
+        run(async () => {
+          // Fabric and Forge name mods by id, which is the Modrinth slug for nearly all of them
+          for (const id of crash.mods) await api.install(inst.id, id, "mod", id);
+          bumpContent();
+          toast("ok", t("discover.added", { t: mods }));
+        }),
+    };
+  } else if (["wrongMc", "outdated", "incompatible", "duplicate", "mixin"].includes(crash.code) || (crash.code === "report" && crash.mods.length)) {
+    fix = { label: t("crash.fix.content"), action: () => open("content") };
+  }
+
+  let body = t(`crash.${crash.code}` as Key, { mods, v: crash.detail ?? "" });
+  if (crash.code === "java" && !inst.javaPath) body += " " + t("crash.javaAuto");
+  if (crash.code === "unknown" && crash.exitCode !== null) body += " " + t("crash.exitCode", { code: crash.exitCode });
+
+  return (
+    <div className="crash-card" role="alert">
+      <div className="crash-head">
+        <AlertTriangle size={16} strokeWidth={1.5} />
+        <b>{t("crash.title")}</b>
+        <span style={{ flex: 1 }} />
+        <button className="btn ghost icon sm" aria-label={t("close")} onClick={() => dismissCrash(inst.id)}>
+          <X size={14} strokeWidth={1.5} />
+        </button>
+      </div>
+      <p>{body}</p>
+      {crash.code === "report" && crash.detail && <p className="mono crash-detail">{crash.detail}</p>}
+      <div className="row">
+        {fix && (
+          <button className="btn sm primary" disabled={working} onClick={fix.action}>
+            {fix.label}
+          </button>
+        )}
+        <button className="btn sm" onClick={() => open("logs")}>
+          <ScrollText size={14} strokeWidth={1.5} />
+          {t("crash.log")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function InstanceHome({ inst }: { inst: Instance }) {
-  const { tasks, running, contentRev, go, toast, fail, bumpContent, refreshInstances, select, settings } = useApp();
+  const { tasks, running, contentRev, go, toast, fail, bumpContent, refreshInstances, select, settings, crashes } = useApp();
+  const crash = crashes.get(inst.id);
   const bg = backgroundKind(settings.background);
   const [faces, setFaces] = useState<string[]>([]);
   const t = useT();
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [shot, setShot] = useState<string | null>(null);
+  // the screenshot backdrop: every screenshot of the instance, one after another
+  const [shots, setShots] = useState<string[]>([]);
+  const [slide, setSlide] = useState(0);
+  // which way the last change went, for the card's slide-in
+  const [dir, setDir] = useState<1 | -1>(1);
+  const shot = bg === "screenshot" && shots.length ? shots[slide % shots.length] : null;
   const [mods, setMods] = useState<number | null>(null);
   const task = instanceTask(tasks, inst.id);
   const isRunning = running.has(inst.id);
@@ -83,6 +172,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
     setPanel(null);
     setMods(null);
     setDragging(false);
+    setSlide(0);
   }
 
   // Files dropped on the window go into this instance; .mrpack becomes a new one.
@@ -119,16 +209,29 @@ function InstanceHome({ inst }: { inst: Instance }) {
   }, [inst.id]);
 
   useEffect(() => {
-    if (bg !== "screenshot") return setShot(null);
     let alive = true;
     api
       .screenshots(inst.id)
-      .then((s) => alive && setShot(s[0] ? convertFileSrc(s[0]) : null))
-      .catch(() => alive && setShot(null));
+      .then((s) => alive && setShots(s.map((p) => convertFileSrc(p))))
+      .catch(() => alive && setShots([]));
     return () => {
       alive = false;
     };
-  }, [inst.id, isRunning, bg]);
+  }, [inst.id, isRunning, contentRev]);
+  // on to the next by itself; a step by hand starts the wait over. Not while a game runs.
+  const slideMs = settings.slideSeconds * 1000;
+  useEffect(() => {
+    if (shots.length < 2 || !slideMs || isRunning) return;
+    const h = setTimeout(() => {
+      setDir(1);
+      setSlide((i) => (i + 1) % shots.length);
+    }, slideMs);
+    return () => clearTimeout(h);
+  }, [shots.length, slide, slideMs, isRunning]);
+  const step = (d: 1 | -1) => {
+    setDir(d);
+    setSlide((i) => (i + d + shots.length) % shots.length);
+  };
   // the title-screen panorama of this instance's version, or of any downloaded one
   useEffect(() => {
     if (bg !== "panorama" && bg !== "screenshot") return setFaces([]);
@@ -169,6 +272,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
         </div>
         {backdropShade(bg, faces, shot, settings.backgroundImage) && <div className="shade" />}
         <div className="stage-text" key={inst.id}>
+          <ShotCard shots={shots} index={slide % Math.max(1, shots.length)} dir={dir} step={step} />
           <h1>{inst.name}</h1>
           <div className="stage-meta">
             <VersionTag inst={inst} />
@@ -178,6 +282,7 @@ function InstanceHome({ inst }: { inst: Instance }) {
           </div>
         </div>
         <SideTasks exclude={inst.id} />
+        {crash && !isRunning && <CrashCard inst={inst} crash={crash} open={setPanel} />}
         {dragging && (
           <div className="dropzone">
             <Upload size={24} strokeWidth={1.5} />

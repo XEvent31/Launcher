@@ -34,10 +34,14 @@ export interface Settings {
   curseforgeKey: string;
   background: string;
   backgroundImage: string | null;
+  /** seconds each screenshot of the screenshot backdrop stays; 0 = only by hand */
+  slideSeconds: number;
   /** show the game's log on a second screen while it runs */
   logWindow: boolean;
   optimize: boolean;
   minimizeOnLaunch: boolean;
+  /** back up the worlds played in a session when the game closes */
+  autoBackup: boolean;
 }
 
 export interface Account {
@@ -109,6 +113,27 @@ export interface World {
   name: string;
   lastPlayed: number;
   icon: string | null;
+}
+
+/** A zip of one world under the instance's backups folder. */
+export interface Backup {
+  /** the world's folder under saves/ */
+  world: string;
+  file: string;
+  created: number;
+  size: number;
+  /** auto: made when the game closed; restore: the world as it was before a restore */
+  kind: "manual" | "auto" | "restore";
+}
+
+/** Why the game crashed, read from its log and crash report. */
+export interface Crash {
+  code: "java" | "memoryReserve" | "memory" | "missingDep" | "wrongMc" | "outdated" | "incompatible" | "duplicate" | "mixin" | "gpu" | "report" | "unknown";
+  /** ids to install for missingDep, mod names otherwise */
+  mods: string[];
+  /** the Java version needed, or the crash report's description */
+  detail: string | null;
+  exitCode: number | null;
 }
 
 export interface TaskEvent {
@@ -276,6 +301,10 @@ export const api = {
     invoke<number>("update_content", { id, kind, files }),
   worlds: (id: string) => invoke<World[]>("list_worlds", { id }),
   deleteWorld: (id: string, folder: string) => invoke<void>("delete_world", { id, folder }),
+  backups: (id: string) => invoke<Backup[]>("list_backups", { id }),
+  backupWorld: (id: string, folder: string) => invoke<Backup>("backup_world", { id, folder }),
+  restoreBackup: (id: string, world: string, file: string) => invoke<void>("restore_backup", { id, world, file }),
+  deleteBackup: (id: string, world: string, file: string) => invoke<void>("delete_backup", { id, world, file }),
   defaultSkin: (uuid: string) => invoke<string | null>("default_skin", { uuid }),
   panorama: (mcVersion: string | null) => invoke<string[]>("panorama", { mcVersion }),
   setBackgroundImage: (path: string) => invoke<string>("set_background_image", { path }),

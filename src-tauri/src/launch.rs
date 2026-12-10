@@ -210,6 +210,8 @@ struct LogEvent<'a> {
 pub struct ExitEvent {
     pub instance: String,
     pub code: Option<i32>,
+    /// why the game crashed, when it did
+    pub crash: Option<crate::crash::Crash>,
 }
 
 /// Minecraft's log4j config prints XML events to stdout; turn them back into lines.
@@ -373,6 +375,9 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
     }
 
     let started = std::time::Instant::now();
+    // a second early, for file systems that round modification times
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+    let game_dir = p.game_dir.clone();
     tokio::spawn(async move {
         let (status, stopped) = tokio::select! {
             s = child.wait() => (s.ok(), false),
@@ -399,7 +404,31 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
             i.last_played = Some(now_ms());
             let _ = instances::save(&st, &i).await;
         }
-        let _ = app.emit("game-exit", ExitEvent { instance: id, code: status.and_then(|s| s.code()) });
+        let code = status.and_then(|s| s.code());
+        let failed = !stopped && (status.is_some_and(|s| !s.success()) || crate::crash::wrote_report(&game_dir, since));
+        let crash = failed.then(|| {
+            let log: Vec<String> = st.logs.lock().unwrap().get(&id).map(|l| l.iter().cloned().collect()).unwrap_or_default();
+            crate::crash::analyze(&log, &game_dir, since, code)
+        });
+        let _ = app.emit("game-exit", ExitEvent { instance: id.clone(), code, crash });
+
+        if st.settings.read().await.auto_backup {
+            let since_ms = since.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            let played = crate::backups::played(&st.paths, &id, since_ms);
+            if played.is_empty() {
+                return;
+            }
+            let task = Task::new(&app, Some(&id), "autobackup");
+            task.stage("backup");
+            let (paths, t) = (st.paths.clone(), task.clone());
+            let done =
+                tokio::task::spawn_blocking(move || crate::backups::auto_backup(&paths, &id, &played, &|d, n| t.progress(d, n))).await;
+            match done {
+                Ok(Ok(())) => task.finish(),
+                Ok(Err(e)) => task.fail(&format!("{e:#}")),
+                Err(e) => task.fail(&e.to_string()),
+            }
+        }
     });
     Ok(())
 }

@@ -1,6 +1,6 @@
 [package]
 name = "kerto"
-version = "0.1.0"
+version = "2.1.0"
 description = "Minecraft launcher"
 edition = "2021"
 
@@ -32,6 +32,10 @@ dirs = "6"
 chrono = { version = "0.4", features = ["serde"] }
 urlencoding = "2"
 png = "0.17"
+regex = "1"
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-process = "2.4.0"
+tauri-plugin-single-instance = "2.5.5"
 
 [profile.release]
 codegen-units = 1

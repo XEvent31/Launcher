@@ -4,18 +4,22 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { BACKGROUNDS, Panorama, backgroundKind, type BackgroundKind } from "./Backdrop";
 import { useEffect, useState } from "react";
 import { openPath } from "@tauri-apps/plugin-opener";
+import { getVersion } from "@tauri-apps/api/app";
 import { api, type Settings } from "../lib/api";
 import { useApp } from "../lib/app";
 import { useT } from "../lib/i18n";
 import { Segmented, Switch } from "./ui";
 
 export function SettingsPage() {
-  const { settings, saveSettings, toast, fail, instances, selected } = useApp();
+  const { settings, saveSettings, toast, fail, instances, selected, checkUpdate } = useApp();
   const t = useT();
   const [draft, setDraft] = useState<Settings>(settings);
   const [dataDir, setDataDir] = useState("");
   useEffect(() => setDraft(settings), [settings]);
   useEffect(() => { api.dataDir().then(setDataDir); }, []);
+  const [version, setVersion] = useState("");
+  const [checking, setChecking] = useState(false);
+  useEffect(() => { getVersion().then(setVersion); }, []);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setDraft((d) => ({ ...d, [k]: v }));
   const dirty = JSON.stringify(draft) !== JSON.stringify(settings);
 
@@ -119,6 +123,18 @@ export function SettingsPage() {
           </div>
           <span className="hint">{current === "screenshot" ? t("settings.screenshotHint") : t("settings.backgroundHint")}</span>
         </div>
+            <span className="field-label">{t("settings.slide")}</span>
+            <div className="control">
+              <Segmented
+                value={String(settings.slideSeconds)}
+                onChange={(v) => {
+                  const slideSeconds = Number(v);
+                  saveSettings({ ...settings, slideSeconds }).then(() => setDraft((d) => ({ ...d, slideSeconds }))).catch(fail);
+                }}
+                options={["0", "5", "8", "15"].map((v) => ({ value: v, label: v === "0" ? t("settings.slideOff") : t("settings.slideSec", { n: v }) }))}
+              />
+              <span className="hint">{t("settings.slideHint")}</span>
+            </div>
       </div>
 
       <h2 className="section-title">{t("settings.game")}</h2>
@@ -162,6 +178,11 @@ export function SettingsPage() {
           <Switch on={draft.minimizeOnLaunch} label={t("settings.minimize")} onChange={(v) => set("minimizeOnLaunch", v)} />
           <span className="hint">{t("settings.minimizeHint")}</span>
         </div>
+        <span className="field-label">{t("settings.autoBackup")}</span>
+        <div className="control">
+          <Switch on={draft.autoBackup} label={t("settings.autoBackup")} onChange={(v) => set("autoBackup", v)} />
+          <span className="hint">{t("settings.autoBackupHint")}</span>
+        </div>
       </div>
 
       <h2 className="section-title">{t("settings.network")}</h2>
@@ -197,7 +218,16 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <p className="hint" style={{ marginTop: 48 }}>{t("settings.about", { v: "0.1.0" })}</p>
+      <div className="row" style={{ marginTop: 48 }}>
+        <span className="hint">{t("settings.about", { v: version })}</span>
+        <button className="btn sm" disabled={checking} onClick={async () => {
+          setChecking(true);
+          await checkUpdate(true);
+          setChecking(false);
+        }}>
+          {checking ? t("update.checking") : t("update.check")}
+        </button>
+      </div>
     </div>
   );
 }

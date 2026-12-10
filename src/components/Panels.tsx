@@ -1,5 +1,5 @@
 import {
-  ArrowUpCircle, Braces, Copy, Download, FileDown, FolderOpen, Layers, Package, Palette, Plus, Puzzle, RefreshCw, Search, Sun,
+  Archive, ArchiveRestore, ArrowUpCircle, Braces, Copy, Download, FileDown, FolderOpen, Layers, Package, Palette, Plus, Puzzle, RefreshCw, Search, Sun,
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -7,7 +7,7 @@ import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { save } from "@tauri-apps/plugin-dialog";
-import { api, type ContentItem, type ContentKind, type Instance, type InstanceFolder, type Update, type World } from "../lib/api";
+import { api, type Backup, type ContentItem, type ContentKind, type Instance, type InstanceFolder, type Update, type World } from "../lib/api";
 import { useApp } from "../lib/app";
 import { formatBytes, formatRelative, useT } from "../lib/i18n";
 import { NewInstance } from "./NewInstance";
@@ -197,19 +197,51 @@ export async function openInstanceFolder(id: string, sub: InstanceFolder) {
 }
 
 export function WorldsTab({ inst }: { inst: Instance }) {
-  const { fail, running, go, contentRev } = useApp();
+  const { fail, running, go, contentRev, toast } = useApp();
   const t = useT();
+  const [view, setView] = useState<"worlds" | "backups">("worlds");
   const [worlds, setWorlds] = useState<World[] | null>(null);
+  const [backups, setBackups] = useState<Backup[] | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  const isRunning = running.has(inst.id);
   const load = useCallback(() => {
     api.worlds(inst.id).then(setWorlds).catch(fail);
+    api.backups(inst.id).then(setBackups).catch(fail);
   }, [inst.id, fail]);
   useEffect(load, [load, running, contentRev]);
+
+  // runs one backup job; the task row shows its progress and the list reloads when it is done
+  const job = async (work: () => Promise<unknown>, done: string) => {
+    setWorking(true);
+    try {
+      await work();
+      toast("ok", done);
+      load();
+    } catch (e) {
+      fail(e);
+    } finally {
+      setWorking(false);
+      setArmed(null);
+    }
+  };
+  const worldName = (folder: string) => worlds?.find((w) => w.folder === folder)?.name ?? folder;
+  const worldIcon = (folder: string) => worlds?.find((w) => w.folder === folder)?.icon ?? null;
 
   return (
     <>
     <div className="subbar">
-      {worlds && worlds.length > 0 && <span className="tag muted">{t("instance.worldCount", { n: worlds.length })}</span>}
+      <Segmented
+        value={view}
+        onChange={(v) => {
+          setArmed(null);
+          setView(v);
+        }}
+        options={[
+          { value: "worlds", label: worlds?.length ? t("instance.worldCount", { n: worlds.length }) : t("instance.worlds"), icon: <Layers size={14} strokeWidth={1.5} /> },
+          { value: "backups", label: backups?.length ? t("backup.count", { n: backups.length }) : t("backup.title"), icon: <Archive size={14} strokeWidth={1.5} /> },
+        ]}
+      />
       <span style={{ flex: 1 }} />
       <button className="btn icon" aria-label={t("open.folder")} title={t("open.folder")}
         onClick={() => openInstanceFolder(inst.id, "saves").catch(fail)}>
@@ -220,7 +252,70 @@ export function WorldsTab({ inst }: { inst: Instance }) {
         {t("world.download")}
       </button>
     </div>
-    {worlds && worlds.length === 0 ? (
+    {view === "backups" ? (
+      backups && backups.length === 0 ? (
+        <div className="note">{t("backup.none")}</div>
+      ) : (
+        <div className="list">
+          {(backups ?? []).map((b) => {
+            const key = `${b.world}/${b.file}`;
+            const icon = worldIcon(b.world);
+            return (
+              <div key={key} className="list-row world">
+                {icon ? (
+                  <img className="thumb world-icon" src={convertFileSrc(icon)} alt="" />
+                ) : (
+                  <div className="thumb world-icon">
+                    <Archive size={18} strokeWidth={1.5} />
+                  </div>
+                )}
+                <div className="row-main">
+                  <span className="row-title">{worldName(b.world)}</span>
+                  <span className="row-sub">
+                    {new Date(b.created).toLocaleString(t.lang, { dateStyle: "medium", timeStyle: "short" })} · {formatBytes(b.size)}
+                    {b.kind !== "manual" && <> · {t(b.kind === "auto" ? "backup.auto" : "backup.beforeRestore")}</>}
+                  </span>
+                </div>
+                <div className="row-side">
+                  <button
+                    className={`btn sm ${armed === `r:${key}` ? "armed" : ""}`}
+                    disabled={working || isRunning}
+                    title={isRunning ? t("err.GAME_OPEN") : undefined}
+                    onBlur={() => setArmed(null)}
+                    onClick={() => {
+                      if (armed !== `r:${key}`) return setArmed(`r:${key}`);
+                      job(() => api.restoreBackup(inst.id, b.world, b.file), t("backup.restored", { w: worldName(b.world) }));
+                    }}
+                  >
+                    <ArchiveRestore size={16} strokeWidth={1.5} />
+                    {armed === `r:${key}` ? t("backup.confirmRestore") : t("backup.restore")}
+                  </button>
+                  <button
+                    className={`btn sm ${armed === `d:${key}` ? "danger armed" : "ghost icon"}`}
+                    aria-label={t("delete")}
+                    disabled={working}
+                    onBlur={() => setArmed(null)}
+                    onClick={async () => {
+                      if (armed !== `d:${key}`) return setArmed(`d:${key}`);
+                      try {
+                        await api.deleteBackup(inst.id, b.world, b.file);
+                        setArmed(null);
+                        load();
+                      } catch (e) {
+                        fail(e);
+                      }
+                    }}
+                  >
+                    <Trash2 size={16} strokeWidth={1.5} />
+                    {armed === `d:${key}` ? t("instance.confirmDelete") : null}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )
+    ) : worlds && worlds.length === 0 ? (
       <div className="note">{t("instance.noWorlds")}</div>
     ) : (
     <div className="list">
@@ -240,6 +335,11 @@ export function WorldsTab({ inst }: { inst: Instance }) {
             </span>
           </div>
           <div className="row-side">
+            <button className="btn ghost icon sm" aria-label={t("backup.make")} title={isRunning ? t("err.GAME_OPEN") : t("backup.make")}
+              disabled={working || isRunning}
+              onClick={() => job(() => api.backupWorld(inst.id, w.folder), t("backup.made", { w: w.name }))}>
+              <Archive size={16} strokeWidth={1.5} />
+            </button>
             <button className="btn ghost icon sm" aria-label={t("datapack.add")} title={t("datapack.add")}
               onClick={() => go({ name: "discover", target: inst.id, kind: "datapack", world: w.folder })}>
               <Braces size={16} strokeWidth={1.5} />
