@@ -21,6 +21,11 @@ pub struct Settings {
     pub background_image: Option<String>,
     /// Show the game's log on a second screen while it runs, when there is one.
     pub log_window: bool,
+    /// Run the game better without mods: tuned garbage collector, higher
+    /// priority, the stronger graphics card (see perf.rs).
+    pub optimize: bool,
+    /// Minimize the launcher while a game runs, and bring it back after.
+    pub minimize_on_launch: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +43,8 @@ impl Default for Settings {
             background: "panorama".into(),
             background_image: None,
             log_window: true,
+            optimize: true,
+            minimize_on_launch: true,
         }
     }
 }

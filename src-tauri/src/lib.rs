@@ -9,6 +9,7 @@ mod manual;
 mod modrinth;
 mod mojang;
 mod net;
+mod perf;
 mod paths;
 mod skins;
 mod state;

@@ -169,8 +169,14 @@ pub async fn prepare(st: &AppState, inst: &mut Instance, account: Option<&Accoun
     };
 
     let memory = inst.memory_mb.unwrap_or(settings.memory_mb).max(512);
-    let mut args = vec![format!("-Xmx{memory}M"), format!("-Xms{}M", memory.min(1024))];
+    // with the heap its full size from the start, Java never stops to grow it
+    let xms = if settings.optimize { memory } else { memory.min(1024) };
+    let mut args = vec![format!("-Xmx{memory}M"), format!("-Xms{xms}M")];
     let extra = inst.jvm_args.clone().filter(|s| !s.trim().is_empty()).unwrap_or(settings.jvm_args.clone());
+    // JVM arguments of the user's own replace the tuned ones
+    if settings.optimize && extra.trim().is_empty() {
+        args.extend(crate::perf::GC_FLAGS.iter().map(|s| s.to_string()));
+    }
     args.extend(extra.split_whitespace().map(str::to_string));
     if let Some((arg, path)) = &log_cfg {
         args.push(arg.replace("${path}", &path.display().to_string()));
@@ -310,6 +316,14 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
             .collect();
         st.push_log(&id, format!("[tezgah] {} {}", p.java.display(), shown.join(" ")));
     }
+    let (optimize, minimize) = {
+        let s = st.settings.read().await;
+        (s.optimize, s.minimize_on_launch)
+    };
+    if optimize {
+        let java = p.java.clone();
+        let _ = tokio::task::spawn_blocking(move || crate::perf::prefer_strong_gpu(&java)).await;
+    }
     let mut cmd = tokio::process::Command::new(&p.java);
     cmd.args(&p.args)
         .current_dir(&p.game_dir)
@@ -317,12 +331,18 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
+    cmd.creation_flags(0x0800_0000 | if optimize { crate::perf::ABOVE_NORMAL_PRIORITY } else { 0 });
     let mut child = cmd.spawn().context("start Java")?;
     let pid = child.id().unwrap_or(0);
     let (kill_tx, kill_rx) = tokio::sync::oneshot::channel();
     st.running.lock().await.insert(id.clone(), RunningGame { pid, kill: Some(kill_tx) });
     let _ = app.emit("game-start", &id);
+    // out of the way while the game runs: a minimized window draws nothing
+    if minimize {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.minimize();
+        }
+    }
     if st.settings.read().await.log_window {
         crate::logwin::open(&app, &id, &inst.name);
     }
@@ -363,7 +383,17 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
             crate::logwin::close(&app, &id);
         }
         let st = app.state::<AppState>();
-        st.running.lock().await.remove(&id);
+        let none_left = {
+            let mut running = st.running.lock().await;
+            running.remove(&id);
+            running.is_empty()
+        };
+        if minimize && none_left {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }
         if let Ok(mut i) = instances::get(&st, &id).await {
             i.play_time += started.elapsed().as_secs();
             i.last_played = Some(now_ms());

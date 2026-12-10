@@ -438,6 +438,8 @@ textarea.input { height: auto; padding: 8px 12px; resize: vertical; font-family:
   from { transform: translateZ(var(--p, 400px)) rotateY(0deg); }
   to { transform: translateZ(var(--p, 400px)) rotateY(-360deg); }
 }
+/* a game is running: the launcher stops turning the panorama, to leave the graphics card to the game */
+.playing .pano-cube { animation-play-state: paused; }
 @media (prefers-reduced-motion: reduce) { .pano-cube { animation: none; transform: translateZ(var(--p, 400px)); } }
 
 /* account menu, opening from the top of the rail */

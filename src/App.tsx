@@ -133,7 +133,7 @@ export default function App() {
   return (
     <LangContext.Provider value={lang}>
       <AppContext.Provider value={ctx}>
-        <div className="shell">
+        <div className={`shell ${running.size ? "playing" : ""}`}>
           <Rail />
           <main className="main">
             {route.name === "home" && <Home />}

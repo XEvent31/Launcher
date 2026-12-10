@@ -152,6 +152,16 @@ export function SettingsPage() {
           <Switch on={draft.logWindow} label={t("settings.logWindow")} onChange={(v) => set("logWindow", v)} />
           <span className="hint">{t("settings.logWindowHint")}</span>
         </div>
+        <span className="field-label">{t("settings.optimize")}</span>
+        <div className="control">
+          <Switch on={draft.optimize} label={t("settings.optimize")} onChange={(v) => set("optimize", v)} />
+          <span className="hint">{t("settings.optimizeHint")}</span>
+        </div>
+        <span className="field-label">{t("settings.minimize")}</span>
+        <div className="control">
+          <Switch on={draft.minimizeOnLaunch} label={t("settings.minimize")} onChange={(v) => set("minimizeOnLaunch", v)} />
+          <span className="hint">{t("settings.minimizeHint")}</span>
+        </div>
       </div>
 
       <h2 className="section-title">{t("settings.network")}</h2>

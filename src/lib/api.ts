@@ -36,6 +36,8 @@ export interface Settings {
   backgroundImage: string | null;
   /** show the game's log on a second screen while it runs */
   logWindow: boolean;
+  optimize: boolean;
+  minimizeOnLaunch: boolean;
 }
 
 export interface Account {
