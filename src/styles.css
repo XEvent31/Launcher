@@ -85,6 +85,9 @@ img { display: block; }
 .tile.on::before { height: 28px; }
 .tile.on { border-color: rgba(237, 237, 237, 0.4); }
 .tile.add { border-style: dashed; background: transparent; }
+/* being dragged to another place: follows the pointer, above the others */
+.tile.dragging { z-index: 1; cursor: grabbing; transition: border-color 140ms var(--ease); border-color: var(--line-2); }
+.tile.dragging::before { height: 0; }
 .tile.add:hover { color: var(--fg-1); border-color: var(--fg-3); }
 .tile-dot { position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; border-radius: 6px; background: var(--pos); border: 2px solid var(--bg-0); }
 .tile-busy { position: absolute; left: 6px; right: 6px; bottom: 6px; height: 3px; border-radius: 2px; background: var(--accent); }
@@ -125,13 +128,22 @@ img { display: block; }
 .bar .spacer { flex: 1; }
 .bar-tabs { display: flex; gap: 4px; }
 .bar-tabs button {
-  height: 40px; padding: 0 14px; border: 0; border-radius: var(--r);
+  height: 40px; padding: 0 12px; border: 0; border-radius: var(--r);
   background: transparent; color: var(--fg-2); font-weight: 500;
-  display: inline-flex; align-items: center; gap: 8px;
+  display: inline-flex; align-items: center;
   transition: background-color 140ms var(--ease), color 140ms var(--ease);
 }
 .bar-tabs button:hover { background: var(--bg-2); color: var(--fg-1); }
 .bar-tabs button.on { background: var(--bg-3); color: var(--fg-1); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+/* Tabs are icons; only the open one spells out its name (and one reached with
+   the keyboard). The name slides out of the icon rather than popping in. */
+.tab-label {
+  max-width: 0; margin-left: 0; overflow: hidden; white-space: nowrap; opacity: 0;
+  transition: max-width 220ms var(--ease), margin-left 220ms var(--ease), opacity 160ms var(--ease);
+}
+.bar-tabs button.on .tab-label,
+.bar-tabs button:focus-visible .tab-label { max-width: 120px; margin-left: 8px; opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .tab-label { transition: none; } }
 .bar-progress { width: 320px; display: flex; flex-direction: column; gap: 8px; }
 .bar-progress .label { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--fg-2); }
 .live { display: inline-flex; align-items: center; gap: 8px; color: var(--fg-2); font-size: 13px; }
@@ -156,6 +168,43 @@ img { display: block; }
 .sheet-head .btn { align-self: center; }
 .sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 24px; display: flex; flex-direction: column; }
 .sheet-body .console { flex: 1; height: auto; min-height: 240px; }
+
+/* a text button inside a sentence */
+.link { padding: 0; margin-left: 8px; border: 0; background: none; color: var(--accent-text); font: inherit; cursor: pointer; }
+.link:hover { text-decoration: underline; }
+
+/* what installing a world brought with it, and what it could not */
+.world-report { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--bg-2); }
+.world-report-head { display: flex; align-items: center; gap: 8px; color: var(--fg-2); }
+.world-report-head b { font-weight: 500; color: var(--fg-1); }
+.world-report .hint { margin: 0; }
+.world-report .hint.warn { color: #d9b36a; }
+.world-missing { display: flex; flex-direction: column; gap: 4px; }
+.world-missing-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); }
+.world-missing-row .who { display: flex; flex-direction: column; min-width: 0; }
+.world-missing-row .who b { font-weight: 500; font-size: 13px; }
+.world-missing-row .who span { font-size: 12px; color: var(--fg-3); }
+
+/* files to download on CurseForge's site, picked up from the downloads folder */
+.manual-list { display: flex; flex-direction: column; }
+.manual-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.manual-row:last-child { border-bottom: 1px solid var(--line); }
+.manual-row .who { display: flex; flex-direction: column; min-width: 0; }
+.manual-row .who b { font-weight: 500; font-size: 14px; }
+.manual-row .who span { font-size: 12px; color: var(--fg-3); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manual-row.got .who b { color: var(--fg-2); }
+.manual-acts { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.manual-got { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--pos); flex-shrink: 0; }
+.manual-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.manual-foot .hint { overflow-wrap: anywhere; }
+.manual-count { margin-right: auto; align-self: center; }
+
+/* a game's log, alone in a window on a second screen */
+.logwin { height: 100vh; display: flex; flex-direction: column; padding: 24px 32px; background: var(--bg-1); }
+.logwin-head { display: flex; align-items: baseline; gap: 16px; margin-bottom: 16px; }
+.logwin-head h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+.logwin-crash { color: #f07a7d; font-size: 13px; }
+.logwin .console { flex: 1; height: auto; min-height: 0; font-size: 13px; line-height: 20px; }
 
 .status-dot { width: 8px; height: 8px; border-radius: 4px; background: var(--pos); flex: none; }
 
@@ -218,6 +267,7 @@ textarea.input { height: auto; padding: 8px 12px; resize: vertical; font-family:
 .segmented { display: inline-flex; padding: 2px; gap: 2px; background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r); }
 .segmented button {
   height: 30px; padding: 0 12px; border: 0; border-radius: var(--r-sm);
+  display: inline-flex; align-items: center; gap: 6px;
   background: transparent; color: var(--fg-2); font-size: 13px; font-weight: 500;
   transition: background-color 140ms var(--ease), color 140ms var(--ease);
 }

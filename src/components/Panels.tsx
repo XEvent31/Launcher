@@ -1,10 +1,13 @@
-import { ArrowUpCircle, Copy, FileDown, FolderOpen, Package, Plus, RefreshCw, Search, Trash2, Layers } from "lucide-react";
+import {
+  ArrowUpCircle, Braces, Copy, Download, FileDown, FolderOpen, Layers, Package, Palette, Plus, Puzzle, RefreshCw, Search, Sun,
+  Trash2,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { save } from "@tauri-apps/plugin-dialog";
-import { api, type ContentItem, type ContentKind, type Instance, type Update, type World } from "../lib/api";
+import { api, type ContentItem, type ContentKind, type Instance, type InstanceFolder, type Update, type World } from "../lib/api";
 import { useApp } from "../lib/app";
 import { formatBytes, formatRelative, useT } from "../lib/i18n";
 import { NewInstance } from "./NewInstance";
@@ -79,9 +82,9 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
             setKind(k);
           }}
           options={[
-            { value: "mod", label: t("kind.mod"), disabled: inst.loader === "vanilla" },
-            { value: "resourcepack", label: t("kind.resourcepack") },
-            { value: "shader", label: t("kind.shader") },
+            { value: "mod", label: t("kind.mod"), icon: <Puzzle size={14} strokeWidth={1.5} />, disabled: inst.loader === "vanilla" },
+            { value: "resourcepack", label: t("kind.resourcepack"), icon: <Palette size={14} strokeWidth={1.5} /> },
+            { value: "shader", label: t("kind.shader"), icon: <Sun size={14} strokeWidth={1.5} /> },
           ]}
         />
         {items && items.length > 0 && <span className="tag muted">{t("instance.files", { n: items.length })}</span>}
@@ -106,6 +109,11 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
             </button>
           )
         )}
+        {/* the folder of the kind shown: mods, resourcepacks or shaderpacks */}
+        <button className="btn icon" aria-label={t("open.folder")} title={t("open.folder")}
+          onClick={() => openInstanceFolder(inst.id, KIND_FOLDER[kind]).catch(fail)}>
+          <FolderOpen size={16} strokeWidth={1.5} />
+        </button>
         <button className="btn" onClick={() => onAdd(kind)}>
           <Plus size={16} strokeWidth={1.5} />
           {t("instance.addContent")}
@@ -171,18 +179,41 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
   );
 }
 
+/** The folder each kind of content lives in. */
+const KIND_FOLDER: Record<ContentKind, InstanceFolder> = { mod: "mods", resourcepack: "resourcepacks", shader: "shaderpacks" };
+
+/** Opens one of the instance's folders in the file manager, making it first if the game has not. */
+export async function openInstanceFolder(id: string, sub: InstanceFolder) {
+  await openPath(await api.instanceFolder(id, sub));
+}
+
 export function WorldsTab({ inst }: { inst: Instance }) {
-  const { fail, running } = useApp();
+  const { fail, running, go, contentRev } = useApp();
   const t = useT();
   const [worlds, setWorlds] = useState<World[] | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
   const load = useCallback(() => {
     api.worlds(inst.id).then(setWorlds).catch(fail);
   }, [inst.id, fail]);
-  useEffect(load, [load, running]);
+  useEffect(load, [load, running, contentRev]);
 
-  if (worlds && worlds.length === 0) return <div className="note">{t("instance.noWorlds")}</div>;
   return (
+    <>
+    <div className="subbar">
+      {worlds && worlds.length > 0 && <span className="tag muted">{t("instance.worldCount", { n: worlds.length })}</span>}
+      <span style={{ flex: 1 }} />
+      <button className="btn icon" aria-label={t("open.folder")} title={t("open.folder")}
+        onClick={() => openInstanceFolder(inst.id, "saves").catch(fail)}>
+        <FolderOpen size={16} strokeWidth={1.5} />
+      </button>
+      <button className="btn" onClick={() => go({ name: "discover", target: inst.id, kind: "world" })}>
+        <Download size={16} strokeWidth={1.5} />
+        {t("world.download")}
+      </button>
+    </div>
+    {worlds && worlds.length === 0 ? (
+      <div className="note">{t("instance.noWorlds")}</div>
+    ) : (
     <div className="list">
       {(worlds ?? []).map((w) => (
         <div key={w.folder} className="list-row world">
@@ -200,10 +231,15 @@ export function WorldsTab({ inst }: { inst: Instance }) {
             </span>
           </div>
           <div className="row-side">
+            <button className="btn ghost icon sm" aria-label={t("datapack.add")} title={t("datapack.add")}
+              onClick={() => go({ name: "discover", target: inst.id, kind: "datapack", world: w.folder })}>
+              <Braces size={16} strokeWidth={1.5} />
+            </button>
             <button
               className="btn ghost icon sm"
               aria-label={t("open.folder")}
-              onClick={async () => openPath(`${await api.instanceDir(inst.id)}\\saves\\${w.folder}`)}
+              title={t("open.folder")}
+              onClick={async () => openPath(`${await api.instanceDir(inst.id)}\\saves\\${w.folder}`).catch(fail)}
             >
               <FolderOpen size={16} strokeWidth={1.5} />
             </button>
@@ -228,6 +264,8 @@ export function WorldsTab({ inst }: { inst: Instance }) {
         </div>
       ))}
     </div>
+    )}
+    </>
   );
 }
 
@@ -239,6 +277,11 @@ function lineClass(l: string) {
 }
 
 export function LogTab({ inst }: { inst: Instance }) {
+  return <LogView id={inst.id} />;
+}
+
+/** The game's log, live while it runs: in the Log tab and in the log window. */
+export function LogView({ id }: { id: string }) {
   const t = useT();
   const [lines, setLines] = useState<string[]>([]);
   const [q, setQ] = useState("");
@@ -248,21 +291,21 @@ export function LogTab({ inst }: { inst: Instance }) {
 
   useEffect(() => {
     let alive = true;
-    api.logs(inst.id).then((l) => alive && setLines(l));
+    api.logs(id).then((l) => alive && setLines(l));
     const un = listen<{ instance: string; lines: string[] }>("game-log", (e) => {
-      if (e.payload.instance !== inst.id) return;
+      if (e.payload.instance !== id) return;
       setLines((prev) => {
         const next = prev.concat(e.payload.lines);
         return next.length > 5000 ? next.slice(next.length - 5000) : next;
       });
     });
-    const unStart = listen<string>("game-start", (e) => e.payload === inst.id && api.logs(inst.id).then(setLines));
+    const unStart = listen<string>("game-start", (e) => e.payload === id && api.logs(id).then(setLines));
     return () => {
       alive = false;
       un.then((f) => f());
       unStart.then((f) => f());
     };
-  }, [inst.id]);
+  }, [id]);
 
   useEffect(() => {
     if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;

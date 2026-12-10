@@ -323,6 +323,9 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
     let (kill_tx, kill_rx) = tokio::sync::oneshot::channel();
     st.running.lock().await.insert(id.clone(), RunningGame { pid, kill: Some(kill_tx) });
     let _ = app.emit("game-start", &id);
+    if st.settings.read().await.log_window {
+        crate::logwin::open(&app, &id, &inst.name);
+    }
 
     for (stream, is_err) in [
         (child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), false),
@@ -351,10 +354,14 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
 
     let started = std::time::Instant::now();
     tokio::spawn(async move {
-        let status = tokio::select! {
-            s = child.wait() => s.ok(),
-            _ = kill_rx => { let _ = child.kill().await; child.wait().await.ok() }
+        let (status, stopped) = tokio::select! {
+            s = child.wait() => (s.ok(), false),
+            _ = kill_rx => { let _ = child.kill().await; (child.wait().await.ok(), true) }
         };
+        // a clean exit or a stop from the launcher closes the log window; after a crash it stays to be read
+        if stopped || status.is_some_and(|s| s.success()) {
+            crate::logwin::close(&app, &id);
+        }
         let st = app.state::<AppState>();
         st.running.lock().await.remove(&id);
         if let Ok(mut i) = instances::get(&st, &id).await {

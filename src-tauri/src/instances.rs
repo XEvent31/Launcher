@@ -51,12 +51,23 @@ pub async fn list(st: &AppState) -> Result<Vec<Instance>> {
             out.push(i);
         }
     }
-    out.sort_by(|a, b| {
-        b.last_played
-            .unwrap_or(b.created)
-            .cmp(&a.last_played.unwrap_or(a.created))
-    });
+    // in the order the user dragged them into; the rest, new ones among them,
+    // below in the order they were made. Playing one does not move it.
+    let order: Vec<String> = read_json(&order_path(st)).await.unwrap_or_default();
+    let pos = |id: &str| order.iter().position(|o| o == id);
+    out.sort_by_key(|i| (pos(&i.id).is_none(), pos(&i.id).unwrap_or(0), i.created));
     Ok(out)
+}
+
+/// The order the user dragged the instances into on the rail, by id.
+fn order_path(st: &AppState) -> PathBuf {
+    st.paths.root.join("instance-order.json")
+}
+
+/// Saves the rail's order. Ids of deleted instances in it are harmless: the
+/// list only places the instances that exist.
+pub async fn reorder(st: &AppState, ids: &[String]) -> Result<()> {
+    write_json(&order_path(st), &ids).await
 }
 
 pub async fn get(st: &AppState, id: &str) -> Result<Instance> {

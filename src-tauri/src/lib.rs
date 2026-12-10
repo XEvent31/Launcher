@@ -1,8 +1,11 @@
 mod auth;
+mod curseforge;
 mod instances;
 mod java;
 mod launch;
 mod loaders;
+mod logwin;
+mod manual;
 mod modrinth;
 mod mojang;
 mod net;
@@ -511,6 +514,11 @@ async fn list_instances(st: State<'_, AppState>) -> R<Vec<Instance>> {
 }
 
 #[tauri::command]
+async fn reorder_instances(st: State<'_, AppState>, ids: Vec<String>) -> R<()> {
+    instances::reorder(&st, &ids).await.map_err(err)
+}
+
+#[tauri::command]
 async fn create_instance(
     app: AppHandle,
     st: State<'_, AppState>,
@@ -571,6 +579,24 @@ async fn delete_instance(st: State<'_, AppState>, id: String) -> R<()> {
 #[tauri::command]
 fn instance_dir(st: State<'_, AppState>, id: String) -> String {
     st.paths.game_dir(&id).display().to_string()
+}
+
+/// One of the instance's own folders, made if the game has not made it yet,
+/// so the file manager always has something to open. `sub` is empty for the
+/// instance folder itself.
+#[tauri::command]
+async fn instance_folder(st: State<'_, AppState>, id: String, sub: String) -> R<String> {
+    const FOLDERS: [&str; 7] = ["", "mods", "resourcepacks", "shaderpacks", "screenshots", "saves", "config"];
+    if !FOLDERS.contains(&sub.as_str()) {
+        return Err(format!("unknown folder {sub}"));
+    }
+    let root = st.paths.game_dir(&id);
+    if !root.is_dir() {
+        return Err("NO_INSTANCE".into());
+    }
+    let dir = if sub.is_empty() { root } else { root.join(&sub) };
+    tokio::fs::create_dir_all(&dir).await.map_err(err)?;
+    Ok(dir.display().to_string())
 }
 
 /// Newest screenshots first, used as the instance backdrop.
@@ -737,6 +763,91 @@ async fn mr_install(
 }
 
 #[tauri::command]
+async fn mr_install_datapack(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    instance_id: String,
+    world: String,
+    project_id: String,
+    title: String,
+) -> R<String> {
+    let task = Task::new(&app, Some(&instance_id), &format!("content:{title}"));
+    match modrinth::install_datapack(&st, &instance_id, &world, &project_id, &task).await {
+        Ok(v) => {
+            task.finish();
+            Ok(v)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+// ---- CurseForge ----
+
+#[tauri::command]
+async fn cf_search_worlds(
+    st: State<'_, AppState>,
+    query: String,
+    game_version: Option<String>,
+    offset: u32,
+    sort: String,
+) -> R<curseforge::WorldResults> {
+    curseforge::search_worlds(&st, &query, game_version.as_deref(), offset, &sort).await.map_err(err)
+}
+
+#[tauri::command]
+async fn cf_install_world(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    instance_id: String,
+    mod_id: u64,
+    title: String,
+) -> R<curseforge::WorldInstall> {
+    let task = Task::new(&app, Some(&instance_id), &format!("world:{title}"));
+    match curseforge::install_world(&app, &st, &instance_id, mod_id, &task).await {
+        Ok(v) => {
+            task.finish();
+            // a loader or version changed, or a new instance: install its game files now
+            if let Some(inst) = &v.instance {
+                spawn_install(app.clone(), inst.id.clone());
+            }
+            Ok(v)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+/// The user went on without the files still missing from a manual download.
+#[tauri::command]
+fn manual_download_continue(id: String) {
+    manual::act(&id, manual::Action::Continue);
+}
+
+#[tauri::command]
+fn manual_download_cancel(id: String) {
+    manual::act(&id, manual::Action::Cancel);
+}
+
+/// A file the user picked by hand for a manual download, when the browser
+/// saved it somewhere other than the downloads folder.
+#[tauri::command]
+async fn manual_download_pick(id: String, file_id: u64, path: String) -> R<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if !manual::act(&id, manual::Action::Pick(file_id, path.into(), tx)) {
+        return Err("DOWNLOAD_CANCELLED".into());
+    }
+    match rx.await {
+        Ok(true) => Ok(()),
+        _ => Err("WRONG_FILE".into()),
+    }
+}
+
+#[tauri::command]
 async fn mr_install_modpack(app: AppHandle, st: State<'_, AppState>, project_id: String, title: String) -> R<Instance> {
     let task = Task::new(&app, None, &format!("modpack:{title}"));
     match modrinth::install_modpack(&st, &project_id, &task).await {
@@ -894,10 +1005,12 @@ pub fn run() {
             mc_versions,
             loader_versions,
             list_instances,
+            reorder_instances,
             create_instance,
             update_instance,
             delete_instance,
             instance_dir,
+            instance_folder,
             instance_screenshots,
             list_content,
             toggle_content,
@@ -915,6 +1028,12 @@ pub fn run() {
             mr_search,
             mr_install,
             mr_install_modpack,
+            mr_install_datapack,
+            cf_search_worlds,
+            cf_install_world,
+            manual_download_continue,
+            manual_download_cancel,
+            manual_download_pick,
             import_mrpack,
             duplicate_instance,
             change_instance_version,

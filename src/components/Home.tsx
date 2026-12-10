@@ -1,14 +1,13 @@
-import { FolderOpen, Play, Plus, Square, Upload, X } from "lucide-react";
+import { FolderOpen, Globe, Package, Play, Plus, ScrollText, Settings2, Square, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { openPath } from "@tauri-apps/plugin-opener";
 import { api, type Instance } from "../lib/api";
 import { instanceTask, useApp } from "../lib/app";
 import { dropClaim } from "../lib/drop";
 import { formatPlayTime, useT } from "../lib/i18n";
 import { stageText, taskTitle } from "../lib/tasks";
-import { ContentTab, LogTab, SettingsTab, WorldsTab } from "./Panels";
+import { ContentTab, LogTab, openInstanceFolder, SettingsTab, WorldsTab } from "./Panels";
 import { Backdrop, backdropShade, backgroundKind } from "./Backdrop";
 import { Progress, VersionTag } from "./ui";
 
@@ -131,11 +130,11 @@ function InstanceHome({ inst }: { inst: Instance }) {
     api.listContent(inst.id, "mod").then((l) => setMods(l.filter((x) => x.enabled).length)).catch(() => setMods(null));
   }, [inst.id, inst.loader, contentRev]);
 
-  const tabs: { key: Panel; label: string }[] = [
-    { key: "content", label: t("instance.content") },
-    { key: "worlds", label: t("instance.worlds") },
-    { key: "logs", label: t("instance.logs") },
-    { key: "settings", label: t("instance.settings") },
+  const tabs: { key: Panel; label: string; icon: typeof Package }[] = [
+    { key: "content", label: t("instance.content"), icon: Package },
+    { key: "worlds", label: t("instance.worlds"), icon: Globe },
+    { key: "logs", label: t("instance.logs"), icon: ScrollText },
+    { key: "settings", label: t("instance.settings"), icon: Settings2 },
   ];
 
   return (
@@ -184,13 +183,16 @@ function InstanceHome({ inst }: { inst: Instance }) {
 
       <div className="bar">
         <div className="bar-tabs">
-          {tabs.map((x) => (
-            <button key={x.key} className={panel === x.key ? "on" : ""} onClick={() => setPanel(panel === x.key ? null : x.key)}>
-              {x.label}
+          {tabs.map(({ key, label, icon: Icon }) => (
+            <button key={key} className={panel === key ? "on" : ""} aria-label={label} title={label}
+              onClick={() => setPanel(panel === key ? null : key)}>
+              <Icon size={16} strokeWidth={1.5} />
+              {/* the name shows on the open tab only */}
+              <span className="tab-label" aria-hidden>{label}</span>
             </button>
           ))}
-          <button aria-label={t("open.folder")} title={t("open.folder")} onClick={async () => openPath(await api.instanceDir(inst.id))}>
-            <FolderOpen size={18} strokeWidth={1.5} />
+          <button aria-label={t("open.folder")} title={t("open.folder")} onClick={() => openInstanceFolder(inst.id, "").catch(fail)}>
+            <FolderOpen size={16} strokeWidth={1.5} />
           </button>
         </div>
         <span className="spacer" />

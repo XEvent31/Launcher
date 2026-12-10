@@ -10,6 +10,7 @@ import { Home } from "./components/Home";
 import { NewInstance } from "./components/NewInstance";
 import { SettingsPage } from "./components/SettingsPage";
 import { Rail } from "./components/Rail";
+import { ManualDownloads } from "./components/ManualDownload";
 
 interface Toast {
   id: number;
@@ -136,12 +137,13 @@ export default function App() {
           <Rail />
           <main className="main">
             {route.name === "home" && <Home />}
-            {route.name === "discover" && <Discover key={`${route.target}-${route.kind}`} target={route.target} kind={route.kind} />}
+            {route.name === "discover" && <Discover key={`${route.target}-${route.kind}-${route.world}`} target={route.target} kind={route.kind} world={route.world} />}
             {route.name === "settings" && <SettingsPage />}
           </main>
         </div>
         {dialog === "new" && <NewInstance onClose={() => setDialog(null)} />}
         {dialog === "accounts" && <Accounts onClose={() => setDialog(null)} />}
+        <ManualDownloads />
         <div className="toasts">
           {toasts.map((t) => (
             <div key={t.id} className={`toast ${t.kind}`}>

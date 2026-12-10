@@ -19,6 +19,8 @@ pub struct Settings {
     /// Home backdrop for every instance: panorama, screenshot, plain or custom.
     pub background: String,
     pub background_image: Option<String>,
+    /// Show the game's log on a second screen while it runs, when there is one.
+    pub log_window: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             curseforge_key: String::new(),
             background: "panorama".into(),
             background_image: None,
+            log_window: true,
         }
     }
 }

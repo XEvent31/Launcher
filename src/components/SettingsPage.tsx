@@ -7,7 +7,7 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { api, type Settings } from "../lib/api";
 import { useApp } from "../lib/app";
 import { useT } from "../lib/i18n";
-import { Segmented } from "./ui";
+import { Segmented, Switch } from "./ui";
 
 export function SettingsPage() {
   const { settings, saveSettings, toast, fail, instances, selected } = useApp();
@@ -147,6 +147,11 @@ export function SettingsPage() {
           <textarea className="input" rows={3} value={draft.jvmArgs} placeholder="-XX:+UseG1GC"
             onChange={(e) => set("jvmArgs", e.target.value)} />
         </div>
+        <span className="field-label">{t("settings.logWindow")}</span>
+        <div className="control">
+          <Switch on={draft.logWindow} label={t("settings.logWindow")} onChange={(v) => set("logWindow", v)} />
+          <span className="hint">{t("settings.logWindowHint")}</span>
+        </div>
       </div>
 
       <h2 className="section-title">{t("settings.network")}</h2>
@@ -169,6 +174,16 @@ export function SettingsPage() {
           <input className="input mono" value={draft.msClientId} placeholder="00000000-0000-0000-0000-000000000000"
             onChange={(e) => set("msClientId", e.target.value.trim())} />
           <span className="hint">{t("settings.clientIdHint")}</span>
+        </div>
+      </div>
+
+      <h2 className="section-title">{t("settings.curseforge")}</h2>
+      <div className="form">
+        <span className="field-label">{t("settings.cfKey")}</span>
+        <div className="control">
+          <input className="input mono" type="password" autoComplete="off" value={draft.curseforgeKey}
+            onChange={(e) => set("curseforgeKey", e.target.value.trim())} />
+          <span className="hint">{t("settings.cfKeyHint")}</span>
         </div>
       </div>
 

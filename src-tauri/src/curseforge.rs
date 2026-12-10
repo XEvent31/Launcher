@@ -1,0 +1,780 @@
+//! CurseForge: worlds, and the mods, resource packs and datapacks a world
+//! needs. Modrinth has no worlds, so they come from here.
+
+use crate::instances::{self, Instance};
+use crate::manual;
+use crate::net::{self, Dl};
+use crate::state::AppState;
+use crate::task::Task;
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use tauri::AppHandle;
+
+const API: &str = "https://api.curseforge.com/v1";
+const MINECRAFT: u32 = 432;
+const CLASS_MODS: i64 = 6;
+const CLASS_RESOURCE_PACKS: i64 = 12;
+const CLASS_WORLDS: i64 = 17;
+const CLASS_DATAPACKS: i64 = 6945;
+/// A file's dependency that has to be there for it to work.
+const REQUIRED: i64 = 3;
+
+/// The key built into the app (see build.rs), masked.
+static EMBEDDED_KEY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cf_key.bin"));
+
+/// Keep in step with `mask` in build.rs.
+fn mask(i: usize) -> u8 {
+    (i as u8).wrapping_mul(73).wrapping_add(0x5c) ^ 0xa7
+}
+
+/// The key the user set in Settings, else the one built in.
+async fn key(st: &AppState) -> Result<String> {
+    let own = st.settings.read().await.curseforge_key.trim().to_string();
+    if !own.is_empty() {
+        return Ok(own);
+    }
+    let built: Vec<u8> = EMBEDDED_KEY.iter().enumerate().map(|(i, b)| b ^ mask(i)).collect();
+    let built = String::from_utf8(built).unwrap_or_default();
+    if built.is_empty() {
+        bail!("CF_NO_KEY");
+    }
+    Ok(built)
+}
+
+async fn get(st: &AppState, path: &str) -> Result<Value> {
+    let resp = st.http.get(format!("{API}{path}")).header("x-api-key", key(st).await?).send().await?;
+    match resp.status().as_u16() {
+        200..=299 => Ok(resp.json().await?),
+        401 | 403 => bail!("CF_KEY_REJECTED"),
+        code => bail!("CurseForge: HTTP {code}"),
+    }
+}
+
+fn loader_type(loader: &str) -> Option<u32> {
+    Some(match loader {
+        "forge" => 1,
+        "fabric" => 4,
+        "quilt" => 5,
+        "neoforge" => 6,
+        _ => return None,
+    })
+}
+
+// ---- search ----
+
+/// One world in the search results, in the shape the interface shows.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldHit {
+    id: String,
+    title: String,
+    author: String,
+    description: String,
+    icon: Option<String>,
+    downloads: u64,
+    updated: String,
+    url: Option<String>,
+    /// the author does not allow downloads outside CurseForge
+    blocked: bool,
+}
+
+#[derive(Serialize)]
+pub struct WorldResults {
+    hits: Vec<WorldHit>,
+    total: u64,
+}
+
+pub async fn search_worlds(st: &AppState, query: &str, game_version: Option<&str>, offset: u32, sort: &str) -> Result<WorldResults> {
+    // CurseForge's sort fields: 2 popularity, 3 last updated, 6 downloads, 11 release date
+    let field = match sort {
+        "downloads" => 6,
+        "newest" => 11,
+        "updated" => 3,
+        _ => 2,
+    };
+    let mut url = format!(
+        "/mods/search?gameId={MINECRAFT}&classId={CLASS_WORLDS}&searchFilter={}&sortField={field}&sortOrder=desc&index={offset}&pageSize=20",
+        urlencoding::encode(query)
+    );
+    if let Some(v) = game_version {
+        url.push_str(&format!("&gameVersion={}", urlencoding::encode(v)));
+    }
+    let r = get(st, &url).await?;
+    let hits = r["data"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|m| WorldHit {
+                    id: m["id"].as_u64().unwrap_or(0).to_string(),
+                    title: m["name"].as_str().unwrap_or("").to_string(),
+                    author: m["authors"][0]["name"].as_str().unwrap_or("").to_string(),
+                    description: m["summary"].as_str().unwrap_or("").to_string(),
+                    icon: m["logo"]["thumbnailUrl"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+                    downloads: m["downloadCount"].as_f64().unwrap_or(0.0) as u64,
+                    updated: m["dateModified"].as_str().unwrap_or("").to_string(),
+                    url: m["links"]["websiteUrl"].as_str().map(str::to_string),
+                    blocked: m["allowModDistribution"] == json!(false),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // CurseForge serves at most the first 10 000 results
+    let total = r["pagination"]["totalCount"].as_u64().unwrap_or(0).min(10_000);
+    Ok(WorldResults { hits, total })
+}
+
+// ---- files ----
+
+async fn files(st: &AppState, mod_id: u64, game_version: Option<&str>, loader: Option<u32>) -> Result<Vec<Value>> {
+    let mut url = format!("/mods/{mod_id}/files?pageSize=50");
+    if let Some(v) = game_version {
+        url.push_str(&format!("&gameVersion={}", urlencoding::encode(v)));
+    }
+    if let Some(l) = loader {
+        url.push_str(&format!("&modLoaderType={l}"));
+    }
+    let r = get(st, &url).await?;
+    let mut list: Vec<Value> = r["data"].as_array().cloned().unwrap_or_default();
+    list.retain(|f| f["isAvailable"] != json!(false));
+    // newest first
+    list.sort_by(|a, b| b["fileDate"].as_str().unwrap_or("").cmp(a["fileDate"].as_str().unwrap_or("")));
+    Ok(list)
+}
+
+/// The newest release, else the newest file of any kind.
+fn pick(files: &[Value]) -> Option<&Value> {
+    files.iter().find(|f| f["releaseType"] == 1).or_else(|| files.first())
+}
+
+fn sha1_of(file: &Value) -> Option<String> {
+    file["hashes"].as_array()?.iter().find(|h| h["algo"] == 1)?["value"].as_str().map(str::to_string)
+}
+
+fn file_name(file: &Value) -> Result<String> {
+    let name = file["fileName"].as_str().context("file name")?.to_string();
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+        bail!("invalid file name from CurseForge");
+    }
+    Ok(name)
+}
+
+fn required(file: &Value) -> Vec<u64> {
+    file["dependencies"]
+        .as_array()
+        .map(|d| d.iter().filter(|d| d["relationType"] == REQUIRED).filter_map(|d| d["modId"].as_u64()).collect())
+        .unwrap_or_default()
+}
+
+// ---- worlds ----
+
+/// Something a world needs that could not be installed for it.
+#[derive(Serialize)]
+pub struct Missing {
+    name: String,
+    url: Option<String>,
+    /// blocked: the author allows no downloads outside CurseForge; no_file: nothing
+    /// for this version; needs_loader: a mod, but the instance is vanilla;
+    /// unsupported: a kind of project that cannot go next to a world (a modpack)
+    reason: String,
+}
+
+#[derive(Serialize)]
+pub struct WorldInstall {
+    /// the folder the world went into, under saves
+    world: String,
+    /// what was installed with it
+    installed: Vec<String>,
+    missing: Vec<Missing>,
+    /// the instance the world went into, when it is not the one asked for as it was:
+    /// its loader or version changed, or it was made for this world
+    pub instance: Option<Instance>,
+    /// "changed" or "created", with `instance`
+    change: Option<&'static str>,
+}
+
+/// A Minecraft version and the loader to run with it.
+#[derive(Clone, PartialEq, Debug)]
+struct Target {
+    version: String,
+    loader: String,
+}
+
+fn loader_of(t: i64) -> Option<&'static str> {
+    Some(match t {
+        1 => "forge",
+        4 => "fabric",
+        5 => "quilt",
+        6 => "neoforge",
+        _ => return None,
+    })
+}
+
+/// "1.21.1" as numbers, for ordering; None for snapshots and loader names.
+fn version_key(v: &str) -> Option<Vec<u32>> {
+    v.split('.').map(|p| p.parse().ok()).collect()
+}
+
+/// Whether mods with files for these targets run on this instance.
+fn runs_on(targets: &[Target], version: &str, loader: &str) -> bool {
+    targets.iter().any(|t| t.version == version && (t.loader == loader || (loader == "quilt" && t.loader == "fabric")))
+}
+
+/// The versions and loaders every one of these mods has a file for.
+fn common_targets(mods: &[Value]) -> Vec<Target> {
+    let of = |m: &Value| -> Vec<Target> {
+        m["latestFilesIndexes"]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|i| {
+                        Some(Target {
+                            version: i["gameVersion"].as_str()?.to_string(),
+                            loader: loader_of(i["modLoader"].as_i64()?)?.to_string(),
+                        })
+                    })
+                    .filter(|t| version_key(&t.version).is_some())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let Some((first, rest)) = mods.split_first() else { return vec![] };
+    let mut all = of(first);
+    all.dedup();
+    for m in rest {
+        let these = of(m);
+        all.retain(|t| these.contains(t));
+    }
+    all
+}
+
+/// The target needing the least change: the instance's own version first, then
+/// its loader, then what the world file names, then the newest version.
+fn best_target(targets: &[Target], inst: &Instance, world_file: &Value) -> Option<Target> {
+    let named: Vec<String> = world_file["gameVersions"]
+        .as_array()
+        .map(|v| v.iter().filter_map(|s| s.as_str()).map(str::to_lowercase).collect())
+        .unwrap_or_default();
+    targets
+        .iter()
+        .max_by_key(|t| {
+            (
+                t.version == inst.mc_version,
+                t.loader == inst.loader,
+                named.contains(&t.version.to_lowercase()),
+                named.contains(&t.loader),
+                version_key(&t.version),
+            )
+        })
+        .cloned()
+}
+
+/// The mods among these project ids, as CurseForge describes them.
+async fn mod_projects(st: &AppState, ids: &[u64]) -> Result<Vec<Value>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let resp = st
+        .http
+        .post(format!("{API}/mods"))
+        .header("x-api-key", key(st).await?)
+        .json(&json!({ "modIds": ids }))
+        .send()
+        .await?
+        .error_for_status()?;
+    let r: Value = resp.json().await?;
+    Ok(r["data"].as_array().cloned().unwrap_or_default().into_iter().filter(|p| p["classId"] == CLASS_MODS).collect())
+}
+
+fn has_files(dir: &Path, ends: &[&str]) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            ends.iter().any(|s| n.ends_with(s))
+        })
+    })
+}
+
+/// Whether an instance can take another version and loader as it is: not
+/// while it runs or belongs to a modpack, not with mods of its own (they would
+/// not run on another loader), and not with worlds when the version changes
+/// (they may not survive it).
+async fn fits_in_place(st: &AppState, inst: &Instance, t: &Target) -> bool {
+    let game = st.paths.game_dir(&inst.id);
+    let (mods_dir, saves_dir) = (game.join("mods"), game.join("saves"));
+    let running = st.running.lock().await.contains_key(&inst.id) || st.busy.lock().await.contains(&inst.id);
+    let (has_mods, has_worlds) = tokio::task::spawn_blocking(move || {
+        (has_files(&mods_dir, &[".jar", ".jar.disabled"]), has_files(&saves_dir, &[""]))
+    })
+    .await
+    .unwrap_or((true, true));
+    !running && inst.modpack.is_none() && !has_mods && (t.version == inst.mc_version || !has_worlds)
+}
+
+/// Downloads a CurseForge world into the instance, then whatever it needs:
+/// mods into mods, resource packs into resourcepacks, datapacks into the
+/// world's own datapacks folder. Files their authors keep off other apps are
+/// downloaded by the user on CurseForge's site (see manual.rs), all in one
+/// go, before anything changes.
+pub async fn install_world(app: &AppHandle, st: &AppState, instance_id: &str, mod_id: u64, task: &Task) -> Result<WorldInstall> {
+    let mut inst = instances::get(st, instance_id).await?;
+    let project = get(st, &format!("/mods/{mod_id}")).await?["data"].take();
+    let title = project["name"].as_str().unwrap_or("world").to_string();
+
+    task.stage("resolve");
+    // a world made for this version; else the newest one (an older world is upgraded when opened)
+    let mut list = files(st, mod_id, Some(&inst.mc_version), None).await?;
+    if list.is_empty() {
+        list = files(st, mod_id, None, None).await?;
+    }
+    let mut file = pick(&list).context("NO_COMPATIBLE_VERSION")?.clone();
+
+    // The mods the world needs may not run on this instance. Then find the version
+    // and loader they all run on, and the world's file for that version.
+    let mods = mod_projects(st, &required(&file)).await.unwrap_or_default();
+    let targets = common_targets(&mods);
+    let mut target = None;
+    if !mods.is_empty() && !runs_on(&targets, &inst.mc_version, &inst.loader) {
+        if let Some(t) = best_target(&targets, &inst, &file) {
+            if t.version != inst.mc_version {
+                if let Some(f) = pick(&files(st, mod_id, Some(&t.version), None).await.unwrap_or_default()) {
+                    file = f.clone();
+                }
+            }
+            target = Some(t);
+        }
+    }
+
+    // What the world goes into: the instance as it is, the instance changed, or a
+    // new one. Decided now, done only once every file is in hand.
+    let plan = match target {
+        Some(t) => Some((fits_in_place(st, &inst, &t).await, t)),
+        None => None,
+    };
+    let (version, loader) = match &plan {
+        Some((_, t)) => (t.version.clone(), t.loader.clone()),
+        None => (inst.mc_version.clone(), inst.loader.clone()),
+    };
+    // a new instance has nothing yet
+    let existing = match &plan {
+        Some((false, _)) => None,
+        _ => Some(st.paths.game_dir(&inst.id)),
+    };
+    let (needs, mut missing) = resolve_needs(st, &version, &loader, &file, existing.as_deref(), task).await;
+
+    // the files with no download link, all asked for at once
+    let cache = st.paths.cache().join("curseforge");
+    let world_page = project["links"]["websiteUrl"].as_str();
+    let mut wants = Vec::new();
+    if file["downloadUrl"].as_str().is_none() {
+        wants.push(want(&title, world_page, &file, true)?);
+    }
+    for n in needs.iter().filter(|n| n.file["downloadUrl"].as_str().is_none()) {
+        wants.push(want(&n.name, n.page.as_deref(), &n.file, false)?);
+    }
+    let by_hand = if wants.is_empty() {
+        HashMap::new()
+    } else {
+        task.stage("manual");
+        manual::obtain(app, &title, wants, &cache.join("manual")).await?
+    };
+
+    let world_id = file["id"].as_u64().unwrap_or(0);
+    let zip = match by_hand.get(&world_id) {
+        Some(p) => p.clone(),
+        None => {
+            let tmp = cache.join(format!("{world_id}.zip"));
+            obtain(st, task, &file, &tmp).await?;
+            tmp
+        }
+    };
+
+    // Only now, with the files in hand, change an instance or make one.
+    let mut change = None;
+    if let Some((in_place, t)) = plan {
+        if in_place {
+            inst = instances::change_version(st, &inst.id, &t.version, &t.loader, None).await?;
+            change = Some("changed");
+        } else {
+            // titles run long: "Infinite Lucky SkyBlock | Classic SkyBlock | 26.2!!!"
+            let short = title.split(" | ").next().unwrap_or(&title).split(" [").next().unwrap_or(&title).trim();
+            let short = if short.is_empty() { title.as_str() } else { short };
+            let mut made = instances::create(st, short, &t.version, &t.loader, None).await?;
+            made.icon_url = project["logo"]["thumbnailUrl"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+            instances::save(st, &made).await?;
+            inst = made;
+            change = Some("created");
+        }
+    }
+
+    task.stage("extract");
+    let saves = st.paths.game_dir(&inst.id).join("saves");
+    let (zip2, saves2, fallback) = (zip.clone(), saves.clone(), title.clone());
+    let world = tokio::task::spawn_blocking(move || extract_world(&zip2, &saves2, &fallback)).await??;
+    let _ = tokio::fs::remove_file(&zip).await;
+
+    let (installed, more) = place_needs(st, &inst, needs, &by_hand, &saves.join(&world), task).await;
+    missing.extend(more);
+    Ok(WorldInstall { world, installed, missing, change, instance: change.map(|_| inst) })
+}
+
+/// A file for the user to download on CurseForge's site.
+fn want(name: &str, page: Option<&str>, file: &Value, required: bool) -> Result<manual::Want> {
+    let file_id = file["id"].as_u64().context("file id")?;
+    Ok(manual::Want {
+        file_id,
+        project: name.to_string(),
+        file_name: file_name(file)?,
+        // the site's page for this one file, which starts its download
+        page: page.map(|p| format!("{}/download/{file_id}", p.trim_end_matches('/'))),
+        size: file["fileLength"].as_u64(),
+        sha1: sha1_of(file),
+        required,
+    })
+}
+
+/// Unpacks the world in a zip into a new folder under saves and returns its
+/// name. The world is the folder holding level.dat, wherever the zip put it.
+fn extract_world(zip_path: &Path, saves: &Path, fallback: &str) -> Result<String> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(zip_path)?)?;
+    // the shallowest level.dat marks the world's root
+    let mut root: Option<PathBuf> = None;
+    for i in 0..zip.len() {
+        let entry = zip.by_index(i)?;
+        let Some(path) = entry.enclosed_name() else { continue };
+        if path.file_name().is_some_and(|n| n == "level.dat") && !path.starts_with("__MACOSX") {
+            let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            if root.as_ref().is_none_or(|r| parent.components().count() < r.components().count()) {
+                root = Some(parent);
+            }
+        }
+    }
+    let root = root.context("WORLD_INVALID")?;
+
+    let wanted = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| fallback.to_string());
+    let clean: String = wanted.chars().filter(|c| !"<>:\"/\\|?*".contains(*c) && !c.is_control()).collect();
+    let clean = clean.trim().trim_end_matches('.').to_string();
+    let base = if clean.is_empty() { "world".to_string() } else { clean };
+    let mut folder = base.clone();
+    let mut n = 2;
+    while saves.join(&folder).exists() {
+        folder = format!("{base} ({n})");
+        n += 1;
+    }
+    let dest = saves.join(&folder);
+    std::fs::create_dir_all(&dest)?;
+
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)?;
+        let Some(path) = entry.enclosed_name() else { continue };
+        let Ok(rel) = path.strip_prefix(&root) else { continue };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let out = dest.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out)?;
+        } else {
+            if let Some(p) = out.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            std::io::copy(&mut entry, &mut std::fs::File::create(&out)?)?;
+        }
+    }
+    Ok(folder)
+}
+
+/// Something a world needs, found but not fetched yet.
+struct Need {
+    name: String,
+    page: Option<String>,
+    class: i64,
+    file: Value,
+    file_name: String,
+}
+
+/// Finds the required dependencies of `first`, and theirs in turn, for this
+/// version and loader. `existing` is the instance folder when the world goes
+/// into an instance that has files already: a file it has is not fetched.
+async fn resolve_needs(
+    st: &AppState,
+    version: &str,
+    loader: &str,
+    first: &Value,
+    existing: Option<&Path>,
+    task: &Task,
+) -> (Vec<Need>, Vec<Missing>) {
+    let (mut needs, mut missing) = (Vec::new(), Vec::new());
+    let mut queue = required(first);
+    let mut seen = HashSet::new();
+
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let project = match get(st, &format!("/mods/{id}")).await {
+            Ok(mut p) => p["data"].take(),
+            Err(_) => {
+                missing.push(Missing { name: format!("#{id}"), url: None, reason: "no_file".into() });
+                continue;
+            }
+        };
+        let name = project["name"].as_str().unwrap_or("?").to_string();
+        let page = project["links"]["websiteUrl"].as_str().map(str::to_string);
+        let miss = |reason: &str| Missing { name: name.clone(), url: page.clone(), reason: reason.into() };
+        task.stage(&format!("resolve:{name}"));
+
+        let class = project["classId"].as_i64().unwrap_or(0);
+        let mc = Some(version);
+        let list = match class {
+            CLASS_MODS => {
+                if loader == "vanilla" {
+                    missing.push(miss("needs_loader"));
+                    continue;
+                }
+                let mut l = files(st, id, mc, loader_type(loader)).await.unwrap_or_default();
+                // Quilt runs Fabric mods
+                if l.is_empty() && loader == "quilt" {
+                    l = files(st, id, mc, Some(4)).await.unwrap_or_default();
+                }
+                l
+            }
+            CLASS_RESOURCE_PACKS | CLASS_DATAPACKS => {
+                let l = files(st, id, mc, None).await.unwrap_or_default();
+                if l.is_empty() { files(st, id, None, None).await.unwrap_or_default() } else { l }
+            }
+            _ => {
+                missing.push(miss("unsupported"));
+                continue;
+            }
+        };
+        let Some(file) = pick(&list) else {
+            missing.push(miss("no_file"));
+            continue;
+        };
+        let Ok(fname) = file_name(file) else {
+            missing.push(miss("no_file"));
+            continue;
+        };
+        queue.extend(required(file));
+        // the same file is there already: nothing to fetch, not even by hand
+        let sub = match class {
+            CLASS_MODS => Some("mods"),
+            CLASS_RESOURCE_PACKS => Some("resourcepacks"),
+            _ => None, // datapacks go into the new world
+        };
+        if let (Some(game), Some(sub)) = (existing, sub) {
+            let dir = game.join(sub);
+            if dir.join(&fname).exists() || dir.join(format!("{fname}.disabled")).exists() {
+                continue;
+            }
+        }
+        needs.push(Need { name, page, class, file: file.clone(), file_name: fname });
+    }
+    (needs, missing)
+}
+
+/// Puts what the world needs in place: downloaded, or taken from what the
+/// user downloaded by hand. A file with no link that the user went on without
+/// is reported missing.
+async fn place_needs(
+    st: &AppState,
+    inst: &Instance,
+    needs: Vec<Need>,
+    by_hand: &HashMap<u64, PathBuf>,
+    world: &Path,
+    task: &Task,
+) -> (Vec<String>, Vec<Missing>) {
+    let game = st.paths.game_dir(&inst.id);
+    let mods = game.join("mods");
+    let mods2 = mods.clone();
+    // the mods the instance has, by the id inside each jar: the same mod may come from Modrinth under another file name
+    let mut have: HashSet<String> = tokio::task::spawn_blocking(move || installed_mod_ids(&mods2)).await.unwrap_or_default();
+    let (mut installed, mut missing) = (Vec::new(), Vec::new());
+
+    for n in needs {
+        let miss = |reason: &str| Missing { name: n.name.clone(), url: n.page.clone(), reason: reason.into() };
+        let dir = match n.class {
+            CLASS_MODS => mods.clone(),
+            CLASS_RESOURCE_PACKS => game.join("resourcepacks"),
+            _ => world.join("datapacks"),
+        };
+        let dest = dir.join(&n.file_name);
+        if dest.exists() || dir.join(format!("{}.disabled", n.file_name)).exists() {
+            continue;
+        }
+        // fetched aside first: a mod is checked against the instance's own
+        let tmp = match by_hand.get(&n.file["id"].as_u64().unwrap_or(0)) {
+            Some(p) => p.clone(),
+            None if n.file["downloadUrl"].as_str().is_none() => {
+                missing.push(miss("blocked"));
+                continue;
+            }
+            None => {
+                let tmp = st.paths.cache().join("curseforge").join(&n.file_name);
+                if obtain(st, task, &n.file, &tmp).await.is_err() {
+                    missing.push(miss("no_file"));
+                    continue;
+                }
+                tmp
+            }
+        };
+        if n.class == CLASS_MODS {
+            let tmp2 = tmp.clone();
+            let ids = tokio::task::spawn_blocking(move || jar_mod_ids(&tmp2)).await.unwrap_or_default();
+            if !ids.is_empty() && ids.iter().any(|i| have.contains(i)) {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                continue;
+            }
+            have.extend(ids);
+        }
+        match put(&tmp, &dest).await {
+            Ok(()) => installed.push(n.name.clone()),
+            Err(_) => missing.push(miss("no_file")),
+        }
+    }
+    (installed, missing)
+}
+
+/// Moves a file into place, copying when it is on another drive.
+async fn put(from: &Path, to: &Path) -> Result<()> {
+    if let Some(dir) = to.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    if tokio::fs::rename(from, to).await.is_err() {
+        let copied = tokio::fs::copy(from, to).await;
+        let _ = tokio::fs::remove_file(from).await;
+        copied?;
+    }
+    Ok(())
+}
+
+/// Downloads a CurseForge file to `dest`. A file its author keeps off other
+/// apps has no download link and fails with CF_BLOCKED: it is downloaded on
+/// CurseForge's site instead (see manual.rs).
+async fn obtain(st: &AppState, task: &Task, file: &Value, dest: &Path) -> Result<()> {
+    let name = file_name(file)?;
+    let Some(url) = file["downloadUrl"].as_str() else { bail!("CF_BLOCKED") };
+    task.stage(&format!("download:{name}"));
+    net::fetch(&st.http, &Dl { url: url.to_string(), path: dest.to_path_buf(), sha1: sha1_of(file), size: file["fileLength"].as_u64() }).await
+}
+
+/// The ids of every mod in a mods folder, read from inside the jars.
+fn installed_mod_ids(mods: &Path) -> HashSet<String> {
+    let Ok(rd) = std::fs::read_dir(mods) else { return HashSet::new() };
+    rd.flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            n.ends_with(".jar") || n.ends_with(".jar.disabled")
+        })
+        .flat_map(|e| jar_mod_ids(&e.path()))
+        .collect()
+}
+
+/// The mod ids a jar declares, for Fabric, Quilt, Forge and NeoForge.
+fn jar_mod_ids(jar: &Path) -> Vec<String> {
+    let Ok(f) = std::fs::File::open(jar) else { return vec![] };
+    let Ok(mut zip) = zip::ZipArchive::new(f) else { return vec![] };
+    let mut read = |name: &str| -> Option<String> {
+        let mut s = String::new();
+        zip.by_name(name).ok()?.read_to_string(&mut s).ok()?;
+        Some(s)
+    };
+    let mut ids = Vec::new();
+    if let Some(v) = read("fabric.mod.json").and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+        ids.extend(v["id"].as_str().map(str::to_string));
+    }
+    if let Some(v) = read("quilt.mod.json").and_then(|s| serde_json::from_str::<Value>(&s).ok()) {
+        ids.extend(v["quilt_loader"]["id"].as_str().map(str::to_string));
+    }
+    for toml in ["META-INF/mods.toml", "META-INF/neoforge.mods.toml"] {
+        if let Some(s) = read(toml) {
+            ids.extend(toml_mod_ids(&s));
+        }
+    }
+    ids
+}
+
+/// `modId` values of the [[mods]] tables in a mods.toml; [[dependencies]]
+/// tables carry a modId too, of the mods they need, and are skipped.
+fn toml_mod_ids(toml: &str) -> Vec<String> {
+    let mut in_mods = false;
+    let mut ids = Vec::new();
+    for line in toml.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            // a header may carry a comment: [[mods]] #mandatory
+            in_mods = line.split('#').next().unwrap_or("").trim() == "[[mods]]";
+            continue;
+        }
+        if !in_mods {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            if k.trim() == "modId" {
+                let v = v.split('#').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'');
+                if !v.is_empty() {
+                    ids.push(v.to_string());
+                }
+            }
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mods_toml_ids_skip_dependencies() {
+        let toml = r#"
+modLoader="javafml"
+[[mods]]
+modId="appleskin" # the mod
+version="1.0"
+[[dependencies.appleskin]]
+modId="neoforge"
+mandatory=true
+[[mods]] #mandatory
+modId = 'second'
+"#;
+        assert_eq!(toml_mod_ids(toml), vec!["appleskin", "second"]);
+    }
+
+    #[test]
+    fn picks_the_smallest_change() {
+        let m = |idx: Value| json!({ "latestFilesIndexes": idx });
+        let a = m(json!([
+            {"gameVersion": "1.21.1", "modLoader": 4}, {"gameVersion": "1.21.1", "modLoader": 6},
+            {"gameVersion": "1.20.1", "modLoader": 1}, {"gameVersion": "1.21.4", "modLoader": 4},
+        ]));
+        let b = m(json!([{"gameVersion": "1.21.1", "modLoader": 4}, {"gameVersion": "1.21.4", "modLoader": 4}, {"gameVersion": "1.20.1", "modLoader": 1}]));
+        let targets = common_targets(&[a, b]);
+        assert_eq!(targets.len(), 3);
+        let inst = |v: &str, l: &str| Instance { mc_version: v.into(), loader: l.into(), ..Default::default() };
+        let t = |v: &str, l: &str| Target { version: v.into(), loader: l.into() };
+        // same version, other loader
+        assert_eq!(best_target(&targets, &inst("1.21.1", "neoforge"), &json!({})), Some(t("1.21.1", "fabric")));
+        // same loader, other version
+        assert_eq!(best_target(&targets, &inst("1.20.4", "forge"), &json!({})), Some(t("1.20.1", "forge")));
+        // nothing matches: what the world file names, else the newest
+        assert_eq!(best_target(&targets, &inst("1.19.2", "vanilla"), &json!({"gameVersions": ["1.20.1"]})), Some(t("1.20.1", "forge")));
+        assert_eq!(best_target(&targets, &inst("1.19.2", "vanilla"), &json!({})), Some(t("1.21.4", "fabric")));
+        // Fabric mods run on Quilt
+        assert!(runs_on(&targets, "1.21.1", "quilt"));
+        assert!(!runs_on(&targets, "1.21.1", "forge"));
+    }
+
+    #[test]
+    fn key_mask_round_trips() {
+        let key = b"$2a$10$abc";
+        let masked: Vec<u8> = key.iter().enumerate().map(|(i, b)| b ^ mask(i)).collect();
+        let back: Vec<u8> = masked.iter().enumerate().map(|(i, b)| b ^ mask(i)).collect();
+        assert_eq!(back, key);
+        assert_ne!(masked, key);
+    }
+}

@@ -1,9 +1,12 @@
 import { createContext, useContext } from "react";
 import type { Account, ContentKind, Instance, Settings, TaskEvent } from "./api";
 
+/** What Discover can find: Modrinth content and modpacks, datapacks for one world, CurseForge worlds. */
+export type DiscoverKind = ContentKind | "modpack" | "datapack" | "world";
+
 export type Route =
   | { name: "home" }
-  | { name: "discover"; target?: string; kind?: ContentKind | "modpack" }
+  | { name: "discover"; target?: string; kind?: DiscoverKind; world?: string }
   | { name: "settings" };
 
 export interface AppCtx {

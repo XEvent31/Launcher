@@ -213,6 +213,37 @@ pub async fn install(
     Ok(installed)
 }
 
+/// Installs a Modrinth datapack into one world of the instance, in its
+/// datapacks folder. Returns the datapack's title.
+pub async fn install_datapack(st: &AppState, instance_id: &str, world: &str, project_id: &str, task: &Task) -> Result<String> {
+    if world.is_empty() || world.contains(['/', '\\']) || world.contains("..") {
+        bail!("NO_WORLD");
+    }
+    let world_dir = st.paths.game_dir(instance_id).join("saves").join(world);
+    if !world_dir.join("level.dat").exists() {
+        bail!("NO_WORLD");
+    }
+    let inst = instances::get(st, instance_id).await?;
+    task.stage("resolve");
+    let versions = versions_for(st, project_id, &inst, "datapack").await?;
+    let version = pick(&versions).context("NO_COMPATIBLE_VERSION")?;
+    let file = primary_file(version).context("version has no files")?;
+    let filename = file["filename"].as_str().context("file name")?.to_string();
+    if filename.contains(['/', '\\']) || filename.contains("..") {
+        bail!("invalid file name from Modrinth");
+    }
+    task.stage(&format!("download:{filename}"));
+    let dl = Dl {
+        url: file["url"].as_str().context("file url")?.to_string(),
+        path: world_dir.join("datapacks").join(&filename),
+        sha1: file["hashes"]["sha1"].as_str().map(str::to_string),
+        size: file["size"].as_u64(),
+    };
+    net::fetch(&st.http, &dl).await?;
+    let project = project_info(st, project_id).await.unwrap_or(Value::Null);
+    Ok(project["title"].as_str().unwrap_or(&filename).to_string())
+}
+
 // ---- identify, update ----
 
 fn sha1_file(path: &Path) -> Result<String> {

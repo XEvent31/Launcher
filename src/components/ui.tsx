@@ -3,12 +3,14 @@ import { useEffect, useState, type ReactNode } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, type Account, type Instance } from "../lib/api";
 
-export function Dialog({ title, onClose, children, footer, width }: {
+export function Dialog({ title, onClose, children, footer, width, sticky }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   width?: number;
+  /** a click outside does not close it: closing it would end work under way */
+  sticky?: boolean;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -16,7 +18,7 @@ export function Dialog({ title, onClose, children, footer, width }: {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="overlay" onMouseDown={(e) => !sticky && e.target === e.currentTarget && onClose()}>
       <div className="dialog" style={width ? { width } : undefined} role="dialog" aria-label={title}>
         <div className="dialog-head">
           <h2>{title}</h2>
@@ -33,7 +35,7 @@ export function Dialog({ title, onClose, children, footer, width }: {
 
 export function Segmented<T extends string>({ value, options, onChange }: {
   value: T;
-  options: { value: T; label: string; disabled?: boolean }[];
+  options: { value: T; label: string; icon?: ReactNode; disabled?: boolean }[];
   onChange: (v: T) => void;
 }) {
   return (
@@ -47,6 +49,7 @@ export function Segmented<T extends string>({ value, options, onChange }: {
           role="tab"
           aria-selected={o.value === value}
         >
+          {o.icon}
           {o.label}
         </button>
       ))}

@@ -34,6 +34,8 @@ export interface Settings {
   curseforgeKey: string;
   background: string;
   backgroundImage: string | null;
+  /** show the game's log on a second screen while it runs */
+  logWindow: boolean;
 }
 
 export interface Account {
@@ -131,6 +133,40 @@ export interface SearchHit {
   categories: string[];
 }
 
+/** A CurseForge world in the search results. */
+export interface WorldHit {
+  id: string;
+  title: string;
+  author: string;
+  description: string;
+  icon: string | null;
+  downloads: number;
+  updated: string;
+  url: string | null;
+  /** the author allows no downloads outside CurseForge */
+  blocked: boolean;
+}
+
+/** What installing a world did: its folder, what came with it, and what could not. */
+export interface WorldInstall {
+  world: string;
+  installed: string[];
+  missing: { name: string; url: string | null; reason: "blocked" | "no_file" | "needs_loader" | "unsupported" }[];
+  /** set when the world went into an instance other than the one asked for, as it was */
+  instance: Instance | null;
+  change: "changed" | "created" | null;
+}
+
+/** Files the user downloads on CurseForge's site, which the launcher takes from the downloads folder. */
+export interface ManualDownload {
+  id: string;
+  title: string;
+  /** the folder being watched, empty when the system has none */
+  folder: string;
+  files: { fileId: number; project: string; fileName: string; page: string | null; required: boolean; found: boolean }[];
+  done: boolean;
+}
+
 export interface SearchResult {
   hits: SearchHit[];
   offset: number;
@@ -139,6 +175,7 @@ export interface SearchResult {
 }
 
 export type ContentKind = "mod" | "resourcepack" | "shader";
+export type InstanceFolder = "" | "mods" | "resourcepacks" | "shaderpacks" | "screenshots" | "saves" | "config";
 
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
@@ -149,11 +186,14 @@ export const api = {
   loaderVersions: (loader: Loader, mc: string) => invoke<LoaderVersion[]>("loader_versions", { loader, mc }),
 
   listInstances: () => invoke<Instance[]>("list_instances"),
+  reorderInstances: (ids: string[]) => invoke<void>("reorder_instances", { ids }),
   createInstance: (name: string, mcVersion: string, loader: Loader, loaderVersion: string | null) =>
     invoke<Instance>("create_instance", { name, mcVersion, loader, loaderVersion }),
   updateInstance: (instance: Instance) => invoke<void>("update_instance", { instance }),
   deleteInstance: (id: string) => invoke<void>("delete_instance", { id }),
   instanceDir: (id: string) => invoke<string>("instance_dir", { id }),
+  /** an instance folder by name ("" for the instance itself), made if missing */
+  instanceFolder: (id: string, sub: InstanceFolder) => invoke<string>("instance_folder", { id, sub }),
   screenshots: (id: string) => invoke<string[]>("instance_screenshots", { id }),
 
   listContent: (id: string, kind: ContentKind) => invoke<ContentItem[]>("list_content", { id, kind }),
@@ -190,6 +230,15 @@ export const api = {
   install: (instanceId: string, projectId: string, projectType: string, title: string) =>
     invoke<string[]>("mr_install", { instanceId, projectId, projectType, title }),
   installModpack: (projectId: string, title: string) => invoke<Instance>("mr_install_modpack", { projectId, title }),
+  installDatapack: (instanceId: string, world: string, projectId: string, title: string) =>
+    invoke<string>("mr_install_datapack", { instanceId, world, projectId, title }),
+  cfSearchWorlds: (query: string, gameVersion: string | null, offset: number, sort: string) =>
+    invoke<{ hits: WorldHit[]; total: number }>("cf_search_worlds", { query, gameVersion, offset, sort }),
+  cfInstallWorld: (instanceId: string, modId: number, title: string) =>
+    invoke<WorldInstall>("cf_install_world", { instanceId, modId, title }),
+  manualContinue: (id: string) => invoke<void>("manual_download_continue", { id }),
+  manualCancel: (id: string) => invoke<void>("manual_download_cancel", { id }),
+  manualPick: (id: string, fileId: number, path: string) => invoke<void>("manual_download_pick", { id, fileId, path }),
   importMrpack: (path: string) => invoke<Instance>("import_mrpack", { path }),
 
   duplicate: (id: string, name: string) => invoke<Instance>("duplicate_instance", { id, name }),
