@@ -991,7 +991,11 @@ async fn add_files(st: State<'_, AppState>, id: String, paths: Vec<String>) -> R
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    paths::adopt_old_name();
+    // kept until the process ends; with another launcher running, no data is moved
+    let _lock = paths::RunLock::take();
+    if let Some(lock) = &_lock {
+        paths::adopt_old_name(lock);
+    }
     let paths = paths::Paths::new();
     let settings: Settings = std::fs::read(paths.settings_file())
         .ok()

@@ -26,11 +26,30 @@ impl Paths {
     }
 }
 
+/// Held for as long as the app runs, so a second launcher can tell it is not alone.
+pub struct RunLock(#[allow(dead_code)] std::fs::File);
+
+impl RunLock {
+    /// None when another Kerto already holds the lock. It lives in the temp folder
+    /// so it stays put while the data folders are renamed.
+    pub fn take() -> Option<Self> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(std::env::temp_dir().join("kerto.lock"))
+            .ok()?;
+        file.try_lock().ok()?;
+        Some(Self(file))
+    }
+}
+
 /// Moves the data of the app's old name to the new one, the first time it starts
 /// under the new name: the data folder, and the webview's folder, then rewrites
 /// paths saved inside the data that still point into the old folder. Runs before
-/// any window opens, so nothing in either folder is open yet.
-pub fn adopt_old_name() {
+/// any window opens, and only while holding the RunLock, so no other launcher is
+/// using either folder.
+pub fn adopt_old_name(_lock: &RunLock) {
     if let Some(local) = dirs::data_local_dir() {
         let (old, new) = (local.join(OLD_IDENTIFIER), local.join(IDENTIFIER));
         if old.exists() && !new.exists() {
@@ -46,16 +65,19 @@ pub fn adopt_old_name() {
     let escape = |p: &PathBuf| serde_json::to_string(&p.to_string_lossy()).unwrap_or_default();
     let (from, to) = (escape(&old), escape(&new));
     let (from, to) = (from.trim_matches('"').to_string(), to.trim_matches('"').to_string());
+    let mut files = Vec::new();
     for dir in [new.clone(), new.join("cache").join("looks"), new.join("skins")] {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().is_some_and(|x| x == "json") {
-                if let Ok(text) = std::fs::read_to_string(&p) {
-                    if text.contains(&from) {
-                        let _ = std::fs::write(&p, text.replace(&from, &to));
-                    }
-                }
+        files.extend(rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")));
+    }
+    // each instance's own settings, e.g. a custom Java path under the old runtimes folder
+    if let Ok(rd) = std::fs::read_dir(new.join("instances")) {
+        files.extend(rd.flatten().map(|e| e.path().join("instance.json")));
+    }
+    for p in files {
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            if text.contains(&from) {
+                let _ = std::fs::write(&p, text.replace(&from, &to));
             }
         }
     }

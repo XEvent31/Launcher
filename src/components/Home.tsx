@@ -120,7 +120,14 @@ function InstanceHome({ inst }: { inst: Instance }) {
 
   useEffect(() => {
     if (bg !== "screenshot") return setShot(null);
-    api.screenshots(inst.id).then((s) => setShot(s[0] ? convertFileSrc(s[0]) : null)).catch(() => setShot(null));
+    let alive = true;
+    api
+      .screenshots(inst.id)
+      .then((s) => alive && setShot(s[0] ? convertFileSrc(s[0]) : null))
+      .catch(() => alive && setShot(null));
+    return () => {
+      alive = false;
+    };
   }, [inst.id, isRunning, bg]);
   // the title-screen panorama of this instance's version, or of any downloaded one
   useEffect(() => {
@@ -137,7 +144,14 @@ function InstanceHome({ inst }: { inst: Instance }) {
   }, [inst.mcVersion, bg, contentRev]);
   useEffect(() => {
     if (inst.loader === "vanilla") return setMods(null);
-    api.listContent(inst.id, "mod").then((l) => setMods(l.filter((x) => x.enabled).length)).catch(() => setMods(null));
+    let alive = true;
+    api
+      .listContent(inst.id, "mod")
+      .then((l) => alive && setMods(l.filter((x) => x.enabled).length))
+      .catch(() => alive && setMods(null));
+    return () => {
+      alive = false;
+    };
   }, [inst.id, inst.loader, contentRev]);
 
   const tabs: { key: Panel; label: string; icon: typeof Package }[] = [
