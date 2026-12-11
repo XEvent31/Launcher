@@ -190,7 +190,7 @@ async fn put_version(
     let pid = version["project_id"].as_str().context("project id")?.to_string();
     let file = primary_file(version).context("version has no files")?;
     let filename = file["filename"].as_str().context("file name")?.to_string();
-    if filename.contains(['/', '\\']) || filename.contains("..") {
+    if !crate::util::plain_name(&filename) {
         bail!("invalid file name from Modrinth");
     }
     let dir_name = content_dir(ptype)?;
@@ -310,7 +310,7 @@ pub async fn install(
 /// Installs a Modrinth datapack into one world of the instance, in its
 /// datapacks folder. Returns the datapack's title.
 pub async fn install_datapack(st: &AppState, instance_id: &str, world: &str, project_id: &str, task: &Task) -> Result<String> {
-    if world.is_empty() || world.contains(['/', '\\']) || world.contains("..") {
+    if !crate::util::plain_name(world) {
         bail!("NO_WORLD");
     }
     let world_dir = st.paths.game_dir(instance_id).join("saves").join(world);
@@ -323,7 +323,7 @@ pub async fn install_datapack(st: &AppState, instance_id: &str, world: &str, pro
     let version = pick(&versions).context("NO_COMPATIBLE_VERSION")?;
     let file = primary_file(version).context("version has no files")?;
     let filename = file["filename"].as_str().context("file name")?.to_string();
-    if filename.contains(['/', '\\']) || filename.contains("..") {
+    if !crate::util::plain_name(&filename) {
         bail!("invalid file name from Modrinth");
     }
     task.stage(&format!("download:{filename}"));
@@ -661,7 +661,9 @@ struct PackFile {
 
 pub(crate) fn safe_join(base: &Path, rel: &str) -> Result<PathBuf> {
     let rel = Path::new(rel);
-    if rel.components().any(|c| !matches!(c, Component::Normal(_))) {
+    // every part a plain name: no "..", no drive, no NTFS stream
+    let plain = |c: Component| matches!(c, Component::Normal(n) if crate::util::plain_name(&n.to_string_lossy()));
+    if rel.as_os_str().is_empty() || !rel.components().all(plain) {
         bail!("unsafe path in modpack: {}", rel.display());
     }
     Ok(base.join(rel))

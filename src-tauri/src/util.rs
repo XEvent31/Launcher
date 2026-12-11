@@ -102,6 +102,19 @@ pub fn slug(name: &str) -> String {
     if out.is_empty() { "instance".into() } else { out.chars().take(32).collect() }
 }
 
+/// A single file or folder name that stays where it is joined: no separators,
+/// no "." or "..", no drive ("C:") and no ":" (an NTFS stream), no NUL.
+/// Names from the interface, a modpack or an API go through this before they
+/// touch the disk.
+pub fn plain_name(name: &str) -> bool {
+    use std::path::Component;
+    let mut parts = Path::new(name).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None))
+        && !name.contains(['/', '\\', ':', '\0'])
+        && name != "."
+        && name != ".."
+}
+
 pub fn err<E: std::fmt::Display>(e: E) -> String {
     format!("{e:#}")
 }
@@ -122,5 +135,15 @@ mod tests {
         );
         assert_eq!(slug("Fabric Test kopyası"), "fabric-test-kopyasi");
         assert_eq!(lib_key("org.lwjgl:lwjgl:3.3.3:natives-windows"), "org.lwjgl:lwjgl:natives-windows");
+    }
+
+    #[test]
+    fn plain_names() {
+        for ok in ["my-pack", "Sodium 0.5.jar", "a..b.zip", "New World", "mod.jar.disabled"] {
+            assert!(plain_name(ok), "{ok}");
+        }
+        for bad in ["", ".", "..", "../x", "x/..", "a/b", "a\\b", "C:", "C:x", "file:stream", "/abs", r"\\srv\share", "x\0"] {
+            assert!(!plain_name(bad), "{bad:?}");
+        }
     }
 }

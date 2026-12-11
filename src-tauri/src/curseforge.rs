@@ -213,7 +213,7 @@ fn sha1_of(file: &Value) -> Option<String> {
 
 fn file_name(file: &Value) -> Result<String> {
     let name = file["fileName"].as_str().context("file name")?.to_string();
-    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+    if !crate::util::plain_name(&name) {
         bail!("invalid file name from CurseForge");
     }
     Ok(name)

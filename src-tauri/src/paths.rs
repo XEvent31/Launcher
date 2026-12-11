@@ -105,8 +105,16 @@ impl Paths {
     pub fn instances(&self) -> PathBuf {
         self.root.join("instances")
     }
+    /// An instance's folder. An id that is not a plain folder name (one with
+    /// "..", a separator or a drive in it, from a bad caller) gets a path that
+    /// no file operation accepts (it holds a NUL), so nothing outside the
+    /// instances folder is read, written or deleted through it.
     pub fn instance_dir(&self, id: &str) -> PathBuf {
-        self.instances().join(id)
+        if crate::util::plain_name(id) {
+            self.instances().join(id)
+        } else {
+            self.instances().join("\0invalid-instance-id")
+        }
     }
     pub fn game_dir(&self, id: &str) -> PathBuf {
         self.instance_dir(id).join("minecraft")

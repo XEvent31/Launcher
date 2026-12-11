@@ -78,7 +78,7 @@ const PANORAMA: &str = "minecraft/textures/gui/title/background/panorama_";
 /// The six title-screen panorama faces of a version, as the asset files the
 /// game downloaded. Empty when that version or its assets are not downloaded.
 fn version_panorama(paths: &paths::Paths, mc: &str) -> anyhow::Result<Vec<String>> {
-    if mc.is_empty() || mc.contains(['/', '\\']) || mc.contains("..") {
+    if !util::plain_name(mc) {
         return Ok(vec![]);
     }
     let Ok(text) = std::fs::read_to_string(paths.version_json(mc)) else { return Ok(vec![]) };

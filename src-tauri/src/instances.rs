@@ -300,6 +300,9 @@ pub async fn add_files(st: &AppState, id: &str, paths: Vec<String>) -> Result<Ve
 }
 
 pub async fn delete(st: &AppState, id: &str) -> Result<()> {
+    if !crate::util::plain_name(id) {
+        bail!("invalid instance id");
+    }
     let dir = st.paths.instance_dir(id);
     if dir.starts_with(st.paths.instances()) && dir != st.paths.instances() {
         tokio::fs::remove_dir_all(dir).await?;
@@ -392,7 +395,7 @@ pub async fn list_content(st: &AppState, id: &str, kind: &str) -> Result<Vec<Con
 }
 
 fn safe_name(file: &str) -> Result<()> {
-    if file.contains('/') || file.contains('\\') || file.contains("..") {
+    if !crate::util::plain_name(file) {
         bail!("invalid file name");
     }
     Ok(())

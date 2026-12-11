@@ -53,7 +53,7 @@ pub struct Backup {
 }
 
 fn safe(name: &str) -> Result<()> {
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+    if !crate::util::plain_name(name) {
         bail!("invalid file name");
     }
     Ok(())

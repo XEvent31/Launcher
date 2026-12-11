@@ -164,8 +164,34 @@ async fn install_with_installer(
             "--install-client",
         )
     };
+    if !crate::util::plain_name(mc) || !crate::util::plain_name(version) {
+        bail!("invalid version");
+    }
+    // The installer runs as a program, so it has to be the one the maven
+    // published: its .sha1 comes from the same maven, over HTTPS, and is
+    // checked on the download and on a copy already in the cache.
+    let sha1 = st
+        .http
+        .get(format!("{url}.sha1"))
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?
+        .split_whitespace()
+        .next()
+        .filter(|h| h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+        .context("the loader's maven gave no checksum for its installer")?;
     let installer = st.paths.cache().join("installers").join(url.rsplit('/').next().unwrap());
-    net::fetch_all(&st.http, vec![Dl { url, path: installer.clone(), sha1: None, size: None }], 1, |_, _| {}).await?;
+    if installer.exists() {
+        let cached = installer.clone();
+        let ok = tokio::task::spawn_blocking(move || net::file_sha1(&cached)).await?.is_some_and(|h| h.eq_ignore_ascii_case(&sha1));
+        if !ok {
+            tokio::fs::remove_file(&installer).await?;
+        }
+    }
+    net::fetch_all(&st.http, vec![Dl { url, path: installer.clone(), sha1: Some(sha1), size: None }], 1, |_, _| {}).await?;
 
     // The profile id lives in the installer's version.json. Installers from
     // before 1.13 (and early 1.12.2 builds) have none: their profile sits in

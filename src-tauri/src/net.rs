@@ -35,7 +35,7 @@ fn verifying() -> bool {
     VERIFY.try_with(|v| *v).unwrap_or(false)
 }
 
-fn sha1_of(path: &Path) -> Option<String> {
+pub fn file_sha1(path: &Path) -> Option<String> {
     let mut f = std::fs::File::open(path).ok()?;
     let mut h = Sha1::new();
     std::io::copy(&mut f, &mut h).ok()?;
@@ -57,7 +57,7 @@ async fn needs_download(d: &Dl, verify: bool) -> bool {
     }
     let Some(expected) = d.sha1.clone() else { return false };
     let path = d.path.clone();
-    let got = tokio::task::spawn_blocking(move || sha1_of(&path)).await.ok().flatten();
+    let got = tokio::task::spawn_blocking(move || file_sha1(&path)).await.ok().flatten();
     !got.is_some_and(|g| g.eq_ignore_ascii_case(&expected))
 }
 

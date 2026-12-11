@@ -2331,7 +2331,7 @@ dependencies = [
 
 [[package]]
 name = "kerto"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "ammonia",
  "anyhow",
