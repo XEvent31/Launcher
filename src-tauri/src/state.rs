@@ -32,6 +32,8 @@ pub struct Settings {
     pub auto_backup: bool,
     /// Show the game being played on the user's Discord profile.
     pub discord: bool,
+    /// Start games fullscreen unless an instance says otherwise.
+    pub fullscreen: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +56,7 @@ impl Default for Settings {
             minimize_on_launch: true,
             auto_backup: true,
             discord: true,
+            fullscreen: false,
         }
     }
 }

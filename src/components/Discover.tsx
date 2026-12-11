@@ -36,6 +36,12 @@ const KIND_ICONS: Record<DiscoverKind, typeof Puzzle> = {
   world: Globe,
 };
 
+/** Modrinth's category names are slugs: "game-mechanics" reads "Game mechanics". */
+function categoryLabel(slug: string): string {
+  const words = slug.replace(/-/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 /** Why a world's need could not be installed, as the interface says it. */
 const MISSING_REASON: Record<WorldInstall["missing"][number]["reason"], Key> = {
   blocked: "world.missing.blocked",
@@ -54,6 +60,8 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
   const [kind, setKind] = useState<DiscoverKind>(initialKind ?? "mod");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<(typeof SORTS)[number]>("relevance");
+  const [category, setCategory] = useState("");
+  const [categories, setCategories] = useState<string[]>([]);
   const [rows, setRows] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -83,6 +91,15 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
   const isWorld = kind === "world";
   const isDatapack = kind === "datapack";
   const content = kind === "mod" || kind === "resourcepack" || kind === "shader";
+
+  // Modrinth's categories for the kind shown; a world comes from CurseForge
+  useEffect(() => {
+    setCategory("");
+    if (kind === "world") return setCategories([]);
+    let alive = true;
+    api.categories(kind).then((c) => alive && setCategories(c)).catch(() => alive && setCategories([]));
+    return () => { alive = false; };
+  }, [kind]);
 
   // what the target already has, to mark results as installed
   useEffect(() => {
@@ -119,6 +136,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
           loader: usesTarget && target ? target.loader : null,
           offset,
           sort,
+          category: category || null,
         });
         found = r.hits.map((h) => ({
           id: h.project_id, title: h.title, author: h.author, description: h.description,
@@ -142,7 +160,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
     const h = setTimeout(() => search(0), 250);
     return () => clearTimeout(h);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, kind, sort, target?.id, allVersions]);
+  }, [query, kind, sort, target?.id, allVersions, category]);
 
   const install = async (row: Row) => {
     setInstalling((s) => new Set(s).add(row.id));
@@ -277,6 +295,13 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
           <Search size={16} strokeWidth={1.5} />
           <input className="input" placeholder={t("discover.search")} value={query} onChange={(e) => setQuery(e.target.value)} autoFocus />
         </div>
+        {categories.length > 0 && (
+          <select className="select" style={{ width: 180 }} value={category} aria-label={t("discover.category")}
+            onChange={(e) => setCategory(e.target.value)}>
+            <option value="">{t("discover.allCategories")}</option>
+            {categories.map((c) => <option key={c} value={c}>{categoryLabel(c)}</option>)}
+          </select>
+        )}
         <select className="select" style={{ width: 160 }} value={sort} onChange={(e) => setSort(e.target.value as never)}>
           {SORTS.filter((s) => !isWorld || s !== "follows").map((s) => (
             <option key={s} value={s}>{t(`discover.sort.${s}`)}</option>

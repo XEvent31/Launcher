@@ -1,16 +1,17 @@
 import {
-  Archive, ArchiveRestore, ArrowUpCircle, Braces, Copy, Download, FileDown, FolderOpen, Layers, Package, Palette, Plus, Puzzle, RefreshCw, Search, Sun,
-  Trash2,
+  Archive, ArchiveRestore, ArrowUpCircle, Braces, Copy, Download, FileDown, FolderOpen, Image, Layers, Package, Palette, Plus, Puzzle, RefreshCw, Search, Sun,
+  Trash2, Wrench,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
-import { save } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save } from "@tauri-apps/plugin-dialog";
 import { api, type Backup, type ContentItem, type ContentKind, type Instance, type InstanceFolder, type LogLine, type Update, type World } from "../lib/api";
 import { useApp } from "../lib/app";
 import { formatBytes, formatRelative, useT } from "../lib/i18n";
 import { NewInstance } from "./NewInstance";
+import { InstanceThumb } from "./Rail";
 import { ProjectView } from "./ProjectView";
 import { Segmented, Switch, VersionTag } from "./ui";
 
@@ -26,8 +27,20 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
   // the Modrinth project whose page is open in place of the list
   const [open, setOpen] = useState<string | null>(null);
 
+  // files added by hand are looked up once a list shows them: on Modrinth by
+  // hash, else by what the jar says about itself
+  const identified = useRef(new Set<string>());
   const load = useCallback(() => {
-    api.listContent(inst.id, kind).then(setItems).catch(fail);
+    api.listContent(inst.id, kind).then((list) => {
+      setItems(list);
+      const key = `${inst.id}/${kind}`;
+      if (identified.current.has(key) || !list.some((i) => !i.meta?.sha1 || (!i.meta.projectId && !i.meta.title))) return;
+      identified.current.add(key);
+      api.identifyContent(inst.id, kind)
+        .then(() => api.listContent(inst.id, kind))
+        .then(setItems)
+        .catch(() => {});
+    }).catch(fail);
   }, [inst.id, kind, fail]);
   useEffect(load, [load, contentRev]);
   useEffect(() => setUpdates(null), [inst.id, kind, inst.mcVersion, inst.loader]);
@@ -132,6 +145,8 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
         <div className="list">
           {shown.map((item) => {
             const known = !!item.meta?.projectId;
+            // named from inside the jar: not on Modrinth, so no page to open
+            const named = !known && !!item.meta?.title;
             const upd = updates?.get(fileKey(item.file));
             return (
               // a file Modrinth knows opens its project's page
@@ -147,16 +162,16 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
                   </div>
                 )}
                 <div className="row-main">
-                  <span className="row-title">{known ? item.meta!.title : fileKey(item.file)}</span>
+                  <span className="row-title">{known || named ? item.meta!.title : fileKey(item.file)}</span>
                   <span className="row-sub">
                     {upd ? (
                       <span className="mono">
                         {upd.from} <span className="upd">→ {upd.to}</span>
                       </span>
-                    ) : known ? (
+                    ) : (known || named) && item.meta!.versionNumber ? (
                       <span className="mono">{item.meta!.versionNumber} · </span>
                     ) : null}
-                    {!upd && (known ? item.file : t("instance.unknown"))}
+                    {!upd && (known || named ? item.file : t("instance.unknown"))}
                   </span>
                 </div>
                 <div className="row-side" onClick={(e) => e.stopPropagation()}>
@@ -464,7 +479,11 @@ export function LogView({ id }: { id: string }) {
 }
 
 export function SettingsTab({ inst }: { inst: Instance }) {
-  const { settings, refreshInstances, fail, go, toast, select } = useApp();
+  const { settings, refreshInstances, fail, go, toast, select, instances, running } = useApp();
+  const groups = useMemo(
+    () => [...new Set(instances.map((i) => i.group?.trim()).filter(Boolean) as string[])].sort(),
+    [instances],
+  );
   const t = useT();
   const [draft, setDraft] = useState<Instance>(inst);
   const [armed, setArmed] = useState(false);
@@ -492,6 +511,38 @@ export function SettingsTab({ inst }: { inst: Instance }) {
       await refreshInstances();
       toast("ok", t("instance.duplicated", { name: copy.name }));
       select(copy.id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const pickIcon = async () => {
+    const path = await openDialog({ multiple: false, filters: [{ name: "Image", extensions: ["png", "jpg", "jpeg", "webp", "gif"] }] });
+    if (typeof path !== "string") return;
+    try {
+      await api.setIcon(inst.id, path);
+      await refreshInstances();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const resetIcon = async () => {
+    try {
+      await api.setIcon(inst.id, null);
+      await refreshInstances();
+    } catch (e) {
+      fail(e);
+    }
+  };
+
+  const repair = async () => {
+    setWorking(true);
+    try {
+      await api.repair(inst.id);
+      toast("ok", t("instance.repaired"));
     } catch (e) {
       fail(e);
     } finally {
@@ -534,6 +585,28 @@ export function SettingsTab({ inst }: { inst: Instance }) {
       <span className="field-label">{t("instance.name")}</span>
       <div className="control">
         <input className="input" value={draft.name} onChange={(e) => set("name", e.target.value)} />
+      </div>
+
+      <span className="field-label">{t("instance.icon")}</span>
+      <div className="control">
+        <div className="row">
+          <span className="icon-preview"><InstanceThumb inst={inst} /></span>
+          <button className="btn" onClick={pickIcon}>
+            <Image size={16} strokeWidth={1.5} />
+            {t("instance.iconPick")}
+          </button>
+          {inst.icon && <button className="btn ghost" onClick={resetIcon}>{t("instance.iconReset")}</button>}
+        </div>
+      </div>
+
+      <span className="field-label">{t("instance.group")}</span>
+      <div className="control">
+        <input className="input" list="instance-groups" value={draft.group ?? ""} placeholder={t("instance.groupNone")}
+          onChange={(e) => set("group", e.target.value || null)} />
+        <datalist id="instance-groups">
+          {groups.map((g) => <option key={g} value={g} />)}
+        </datalist>
+        <span className="hint">{t("instance.groupHint")}</span>
       </div>
 
       <span className="field-label">{t("instance.memory")}</span>
@@ -580,6 +653,40 @@ export function SettingsTab({ inst }: { inst: Instance }) {
           onChange={(e) => set("jvmArgs", e.target.value || null)} />
       </div>
 
+      <span className="field-label">{t("instance.fullscreen")}</span>
+      <div className="control">
+        <select className="select" style={{ width: 240 }} value={draft.fullscreen === null ? "" : String(draft.fullscreen)}
+          onChange={(e) => set("fullscreen", e.target.value === "" ? null : e.target.value === "true")}>
+          <option value="">{t("instance.fullscreenDefault", { v: settings.fullscreen ? t("on") : t("off") })}</option>
+          <option value="true">{t("on")}</option>
+          <option value="false">{t("off")}</option>
+        </select>
+      </div>
+
+      <span className="field-label">{t("instance.preLaunch")}</span>
+      <div className="control">
+        <input className="input mono" value={draft.preLaunch ?? ""} onChange={(e) => set("preLaunch", e.target.value || null)} />
+        <span className="hint">{t("instance.preLaunchHint")}</span>
+      </div>
+
+      <span className="field-label">{t("instance.wrapper")}</span>
+      <div className="control">
+        <input className="input mono" value={draft.wrapper ?? ""} onChange={(e) => set("wrapper", e.target.value || null)} />
+        <span className="hint">{t("instance.wrapperHint")}</span>
+      </div>
+
+      <span className="field-label">{t("instance.postExit")}</span>
+      <div className="control">
+        <input className="input mono" value={draft.postExit ?? ""} onChange={(e) => set("postExit", e.target.value || null)} />
+      </div>
+
+      <span className="field-label">{t("instance.env")}</span>
+      <div className="control">
+        <textarea className="input mono" rows={3} value={draft.env ?? ""} placeholder="KEY=VALUE"
+          onChange={(e) => set("env", e.target.value || null)} />
+        <span className="hint">{t("instance.envHint")}</span>
+      </div>
+
       <span />
       <div className="row">
         <button className="btn primary" disabled={!dirty} onClick={saveDraft}>{t("save")}</button>
@@ -596,8 +703,13 @@ export function SettingsTab({ inst }: { inst: Instance }) {
             <FileDown size={16} strokeWidth={1.5} />
             {t("instance.export")}
           </button>
+          <button className="btn" disabled={working || running.has(inst.id)} onClick={repair}>
+            <Wrench size={16} strokeWidth={1.5} />
+            {t("instance.repair")}
+          </button>
         </div>
         <span className="hint">{t("instance.manageHint")}</span>
+        <span className="hint">{t("instance.repairHint")}</span>
       </div>
 
       <span className="field-label" style={{ color: "var(--neg)" }}>{t("instance.danger")}</span>

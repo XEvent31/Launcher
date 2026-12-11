@@ -7,7 +7,7 @@ import { openPath } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { api, type Settings } from "../lib/api";
 import { useApp } from "../lib/app";
-import { useT } from "../lib/i18n";
+import { LANGS, useT, type Lang } from "../lib/i18n";
 import { Segmented, Switch } from "./ui";
 
 export function SettingsPage() {
@@ -74,16 +74,14 @@ export function SettingsPage() {
       <div className="form">
         <span className="field-label">{t("settings.language")}</span>
         <div className="control">
-          <div>
-            <Segmented
-              value={draft.language}
-              onChange={(v) => {
-                set("language", v);
-                saveSettings({ ...draft, language: v }).catch(fail);
-              }}
-              options={[{ value: "tr", label: "Türkçe" }, { value: "en", label: "English" }]}
-            />
-          </div>
+          <select className="select" style={{ width: 240 }} value={draft.language} aria-label={t("settings.language")}
+            onChange={(e) => {
+              const v = e.target.value as Lang;
+              set("language", v);
+              saveSettings({ ...draft, language: v }).catch(fail);
+            }}>
+            {LANGS.map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          </select>
         </div>
         <span className="field-label">{t("settings.data")}</span>
         <div className="control">
@@ -177,6 +175,11 @@ export function SettingsPage() {
         <div className="control">
           <Switch on={draft.minimizeOnLaunch} label={t("settings.minimize")} onChange={(v) => set("minimizeOnLaunch", v)} />
           <span className="hint">{t("settings.minimizeHint")}</span>
+        </div>
+        <span className="field-label">{t("settings.fullscreen")}</span>
+        <div className="control">
+          <Switch on={draft.fullscreen} label={t("settings.fullscreen")} onChange={(v) => set("fullscreen", v)} />
+          <span className="hint">{t("settings.fullscreenHint")}</span>
         </div>
         <span className="field-label">{t("settings.autoBackup")}</span>
         <div className="control">

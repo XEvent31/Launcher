@@ -1,4 +1,9 @@
 import { createContext, useContext } from "react";
+import { de } from "./locales/de";
+import { es } from "./locales/es";
+import { fr } from "./locales/fr";
+import { ptBR } from "./locales/pt-BR";
+import { ru } from "./locales/ru";
 
 const tr = {
   "nav.library": "Kitaplık",
@@ -131,6 +136,47 @@ const tr = {
   "tasks.duplicate": "Kopyalama",
   "tasks.export": "Dışa aktarma",
   "tasks.update": "Güncelleme",
+  "tasks.repair": "Onarım",
+  "tasks.migrate": "Launcher'dan aktarma",
+  "stage.import": "Dosyalar kopyalanıyor",
+  "on": "Açık",
+  "off": "Kapalı",
+  "new.fromLauncher": "Başka launcher'dan",
+  "new.old": "Eski sürümler",
+  "importer.title": "Başka launcher'dan aktar",
+  "importer.hint": "Prism Launcher, CurseForge, Modrinth App, ATLauncher ve GDLauncher instance'ları bulunur. Modlar, ayarlar ve dünyalar kopyalanır; diğer launcher'daki dosyalara dokunulmaz.",
+  "importer.scanning": "Aranıyor…",
+  "importer.none": "Bu bilgisayarda başka launcher instance'ı bulunamadı. Bir klasörü kendin seçebilirsin.",
+  "importer.nothing": "Bu klasörde instance bulunamadı",
+  "importer.browse": "Klasör seç",
+  "importer.run": "Aktar",
+  "importer.runMany": "{n} instance aktar",
+  "importer.done": "{name} aktarıldı",
+  "instance.icon": "Simge",
+  "instance.iconPick": "Resim seç",
+  "instance.iconReset": "Varsayılana dön",
+  "instance.group": "Grup",
+  "instance.groupNone": "Grupsuz",
+  "instance.groupHint": "Aynı gruptaki instance'lar soldaki şeritte bir başlık altında toplanır; başlığa tıklayınca grup kapanır.",
+  "instance.fullscreen": "Tam ekran",
+  "instance.fullscreenDefault": "Genel ayar ({v})",
+  "instance.preLaunch": "Açılış öncesi komut",
+  "instance.preLaunchHint": "Oyun açılmadan önce çalışır ve bitmesi beklenir; hata verirse oyun açılmaz. INST_DIR, INST_MC_DIR, INST_JAVA gibi değişkenler kullanılabilir.",
+  "instance.wrapper": "Sarmalayıcı komut",
+  "instance.wrapperHint": "Java komutunun önüne eklenir; örneğin bir profiler ya da GPU seçici.",
+  "instance.postExit": "Kapanış sonrası komut",
+  "instance.env": "Ortam değişkenleri",
+  "instance.envHint": "Her satıra bir ANAHTAR=DEĞER. Oyun ve yukarıdaki komutlar bunları görür.",
+  "instance.repair": "Onar",
+  "instance.repairHint": "Onarım; Minecraft, kütüphane, asset ve Java dosyalarını tek tek doğrular, eksik ya da bozuk olanları yeniden indirir. Modlara ve dünyalara dokunmaz.",
+  "instance.repaired": "Dosyalar doğrulandı",
+  "settings.fullscreen": "Tam ekran başlat",
+  "settings.fullscreenHint": "Oyunlar tam ekran açılır. Her instance kendi ayarlarında bunu değiştirebilir.",
+  "discover.category": "Kategori",
+  "discover.allCategories": "Tüm kategoriler",
+  "err.HOOK_FAILED": "Açılış öncesi komut hata verdi, oyun açılmadı. Ayrıntı günlükte.",
+  "err.IMPORT_NOT_FOUND": "Diğer launcher'daki oyun klasörü bulunamadı",
+  "err.NOT_AN_IMAGE": "Simge bir PNG, JPG, WebP ya da GIF resmi olmalı",
   "stage.export": "Paket yazılıyor",
   "settings.appearance": "Görünüm",
   "settings.background": "Arka plan",
@@ -372,7 +418,7 @@ const tr = {
   "time.never": "hiç",
 };
 
-type Dict = typeof tr;
+export type Dict = typeof tr;
 export type Key = keyof Dict;
 
 const en: Dict = {
@@ -506,6 +552,47 @@ const en: Dict = {
   "tasks.duplicate": "Duplicate",
   "tasks.export": "Export",
   "tasks.update": "Update",
+  "tasks.repair": "Repair",
+  "tasks.migrate": "Launcher import",
+  "stage.import": "Copying files",
+  "on": "On",
+  "off": "Off",
+  "new.fromLauncher": "From another launcher",
+  "new.old": "Old versions",
+  "importer.title": "Import from another launcher",
+  "importer.hint": "Instances of Prism Launcher, CurseForge, Modrinth App, ATLauncher and GDLauncher are found. Mods, settings and worlds are copied; the other launcher's files are left as they are.",
+  "importer.scanning": "Looking…",
+  "importer.none": "No other launcher's instances were found on this computer. You can pick a folder yourself.",
+  "importer.nothing": "No instances in this folder",
+  "importer.browse": "Pick folder",
+  "importer.run": "Import",
+  "importer.runMany": "Import {n} instances",
+  "importer.done": "{name} imported",
+  "instance.icon": "Icon",
+  "instance.iconPick": "Pick image",
+  "instance.iconReset": "Use default",
+  "instance.group": "Group",
+  "instance.groupNone": "No group",
+  "instance.groupHint": "Instances in the same group sit under one heading in the rail on the left; click the heading to fold the group.",
+  "instance.fullscreen": "Fullscreen",
+  "instance.fullscreenDefault": "Global setting ({v})",
+  "instance.preLaunch": "Pre-launch command",
+  "instance.preLaunchHint": "Runs before the game starts, and the launch waits for it; if it fails, the game does not start. Variables such as INST_DIR, INST_MC_DIR and INST_JAVA are set.",
+  "instance.wrapper": "Wrapper command",
+  "instance.wrapperHint": "Put in front of the Java command, for example a profiler or a GPU picker.",
+  "instance.postExit": "Post-exit command",
+  "instance.env": "Environment variables",
+  "instance.envHint": "One KEY=VALUE a line. The game and the commands above see them.",
+  "instance.repair": "Repair",
+  "instance.repairHint": "Repair checks every Minecraft, library, asset and Java file and downloads again what is missing or broken. Mods and worlds are not touched.",
+  "instance.repaired": "Files verified",
+  "settings.fullscreen": "Start fullscreen",
+  "settings.fullscreenHint": "Games open fullscreen. Each instance can change this in its own settings.",
+  "discover.category": "Category",
+  "discover.allCategories": "All categories",
+  "err.HOOK_FAILED": "The pre-launch command failed, so the game did not start. See the log for details.",
+  "err.IMPORT_NOT_FOUND": "The other launcher's game folder was not found",
+  "err.NOT_AN_IMAGE": "The icon must be a PNG, JPG, WebP or GIF image",
   "stage.export": "Writing pack",
   "settings.appearance": "Appearance",
   "settings.background": "Background",
@@ -747,11 +834,22 @@ const en: Dict = {
   "time.never": "never",
 };
 
-export const dicts = { tr, en };
+export const dicts = { tr, en, de, es, fr, "pt-BR": ptBR, ru };
 export type Lang = keyof typeof dicts;
 
+/** The languages offered in Settings, each in its own words. */
+export const LANGS: [Lang, string][] = [
+  ["tr", "Türkçe"],
+  ["en", "English"],
+  ["de", "Deutsch"],
+  ["es", "Español"],
+  ["fr", "Français"],
+  ["pt-BR", "Português (Brasil)"],
+  ["ru", "Русский"],
+];
+
 export function translate(lang: Lang, key: Key, vars?: Record<string, string | number>): string {
-  let s: string = dicts[lang][key] ?? key;
+  let s: string = (dicts[lang] ?? en)[key] ?? en[key] ?? key;
   if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v));
   return s;
 }
@@ -768,7 +866,7 @@ export function useT() {
 export function errorText(lang: Lang, raw: string): string {
   const code = raw.split(/[:\s]/)[0];
   const key = `err.${code}` as Key;
-  return key in dicts[lang] ? dicts[lang][key] : raw;
+  return key in en ? (dicts[lang] ?? en)[key] : raw;
 }
 
 export function formatPlayTime(lang: Lang, secs: number): string {
@@ -779,7 +877,7 @@ export function formatPlayTime(lang: Lang, secs: number): string {
 }
 
 export function formatRelative(lang: Lang, ms: number | null): string {
-  if (!ms) return dicts[lang]["time.never"];
+  if (!ms) return (dicts[lang] ?? en)["time.never"];
   const rtf = new Intl.RelativeTimeFormat(lang, { numeric: "auto" });
   const diff = (ms - Date.now()) / 1000;
   const abs = Math.abs(diff);

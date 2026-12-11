@@ -26,16 +26,39 @@ pub struct Dl {
     pub size: Option<u64>,
 }
 
+tokio::task_local! {
+    /// Set while an instance is repaired: files on disk are hashed, not only measured.
+    pub static VERIFY: bool;
+}
+
+fn verifying() -> bool {
+    VERIFY.try_with(|v| *v).unwrap_or(false)
+}
+
+fn sha1_of(path: &Path) -> Option<String> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut h = Sha1::new();
+    std::io::copy(&mut f, &mut h).ok()?;
+    Some(hex::encode(h.finalize()))
+}
+
 /// Size is the fast check the official launcher uses too; hashing thousands of
-/// assets on every start would make launches slow.
-async fn needs_download(d: &Dl) -> bool {
-    match tokio::fs::metadata(&d.path).await {
-        Err(_) => true,
+/// assets on every start would make launches slow. A repair hashes them.
+async fn needs_download(d: &Dl, verify: bool) -> bool {
+    let wrong_size = match tokio::fs::metadata(&d.path).await {
+        Err(_) => return true,
         Ok(m) => match d.size {
             Some(s) if s > 0 => m.len() != s,
             _ => m.len() == 0,
         },
+    };
+    if wrong_size || !verify {
+        return wrong_size;
     }
+    let Some(expected) = d.sha1.clone() else { return false };
+    let path = d.path.clone();
+    let got = tokio::task::spawn_blocking(move || sha1_of(&path)).await.ok().flatten();
+    !got.is_some_and(|g| g.eq_ignore_ascii_case(&expected))
 }
 
 async fn fetch_once(client: &Client, d: &Dl) -> Result<()> {
@@ -88,15 +111,13 @@ pub async fn fetch_all(
     progress: impl Fn(u64, u64),
 ) -> Result<()> {
     let mut seen = HashSet::new();
-    let mut todo = Vec::new();
-    for d in items {
-        if d.url.is_empty() || !seen.insert(d.path.clone()) {
-            continue;
-        }
-        if needs_download(&d).await {
-            todo.push(d);
-        }
-    }
+    let items: Vec<Dl> = items.into_iter().filter(|d| !d.url.is_empty() && seen.insert(d.path.clone())).collect();
+    let verify = verifying();
+    let todo: Vec<Dl> = futures::stream::iter(items.into_iter().map(|d| async move { needs_download(&d, verify).await.then_some(d) }))
+        .buffer_unordered(if verify { 16 } else { 64 })
+        .filter_map(|d| async move { d })
+        .collect()
+        .await;
     let total = todo.len() as u64;
     progress(0, total);
     if total == 0 {

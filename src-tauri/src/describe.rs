@@ -16,7 +16,7 @@ use url::Url;
 /// modrinth or curseforge: relative links and pictures point at its site.
 pub fn body_html(body: &str, is_html: bool, source: &str, lang: &str) -> String {
     let base = if source == "curseforge" { "https://www.curseforge.com/" } else { "https://modrinth.com/" };
-    let video = if lang == "en" { "Open the YouTube video" } else { "YouTube videosunu aç" };
+    let video = if lang == "tr" { "YouTube videosunu aç" } else { "Open the YouTube video" };
     let raw = if is_html { body.to_string() } else { markdown_to_html(body) };
     sanitize(&raw, base, video)
 }

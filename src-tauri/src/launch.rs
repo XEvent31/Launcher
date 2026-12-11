@@ -197,6 +197,9 @@ pub async fn prepare(st: &AppState, inst: &mut Instance, account: Option<&Accoun
         args.extend(legacy.split_whitespace().map(subst));
         args.extend(["--width".into(), width, "--height".into(), height]);
     }
+    if inst.fullscreen.unwrap_or(settings.fullscreen) {
+        args.push("--fullscreen".into());
+    }
     Ok(Prepared { java, args, game_dir })
 }
 
@@ -330,8 +333,21 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
         let java = p.java.clone();
         let _ = tokio::task::spawn_blocking(move || crate::perf::prefer_strong_gpu(&java)).await;
     }
-    let mut cmd = tokio::process::Command::new(&p.java);
+    let env = hook_env(&st, &inst, &p);
+    if let Some(pre) = inst.pre_launch.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        run_hook(&st, &id, pre, &env, &p.game_dir, true).await?;
+    }
+    let wrapper = inst.wrapper.as_deref().map(split_command).unwrap_or_default();
+    let mut cmd = match wrapper.split_first() {
+        Some((prog, rest)) => {
+            let mut c = tokio::process::Command::new(prog);
+            c.args(rest).arg(&p.java);
+            c
+        }
+        None => tokio::process::Command::new(&p.java),
+    };
     cmd.args(&p.args)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .current_dir(&p.game_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -420,6 +436,7 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
     // a second early, for file systems that round modification times
     let since = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
     let game_dir = p.game_dir.clone();
+    let post_exit = inst.post_exit.clone();
     tokio::spawn(async move {
         let (status, stopped) = tokio::select! {
             s = child.wait() => (s.ok(), false),
@@ -431,6 +448,9 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
         }
         crate::discord::stop(&id);
         let st = app.state::<AppState>();
+        if let Some(post) = post_exit.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            let _ = run_hook(&st, &id, post, &env, &game_dir, false).await;
+        }
         let none_left = {
             let mut running = st.running.lock().await;
             running.remove(&id);
@@ -474,4 +494,113 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
         }
     });
     Ok(())
+}
+
+// ---- commands around a launch ----
+
+/// What the launch commands and the game see: the instance's own lines, and
+/// where things are, under the names Prism Launcher gives them.
+fn hook_env(st: &AppState, inst: &Instance, p: &Prepared) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("INST_NAME".to_string(), inst.name.clone()),
+        ("INST_ID".to_string(), inst.id.clone()),
+        ("INST_DIR".to_string(), st.paths.instance_dir(&inst.id).display().to_string()),
+        ("INST_MC_DIR".to_string(), p.game_dir.display().to_string()),
+        ("INST_JAVA".to_string(), p.java.display().to_string()),
+        ("INST_MC_VERSION".to_string(), inst.mc_version.clone()),
+    ];
+    env.extend(parse_env(inst.env.as_deref().unwrap_or_default()));
+    env
+}
+
+/// KEY=VALUE lines; blank lines and lines starting with # are skipped.
+pub fn parse_env(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let (k, v) = l.split_once('=')?;
+            let k = k.trim();
+            (!k.is_empty()).then(|| (k.to_string(), v.trim().to_string()))
+        })
+        .collect()
+}
+
+/// A command line split into words; double quotes keep spaces in a word.
+pub fn split_command(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut any) = (false, false);
+    for c in s.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    out.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        out.push(cur);
+    }
+    out
+}
+
+/// Runs a launch command through the shell, its output into the game's log.
+/// With `must`, a failure is an error that stops the launch.
+async fn run_hook(st: &AppState, id: &str, command: &str, env: &[(String, String)], dir: &std::path::Path, must: bool) -> Result<()> {
+    st.push_log(id, format!("[kerto] > {command}"));
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("cmd");
+        c.arg("/C").raw_arg(command);
+        c.creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("sh");
+        c.arg("-c").arg(command);
+        c
+    };
+    cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).current_dir(dir).stdin(Stdio::null());
+    let out = match cmd.output().await {
+        Ok(o) => o,
+        Err(e) if must => bail!("HOOK_FAILED: {e}"),
+        Err(_) => return Ok(()),
+    };
+    for l in String::from_utf8_lossy(&out.stdout).lines().chain(String::from_utf8_lossy(&out.stderr).lines()) {
+        st.push_log(id, format!("[kerto] {l}"));
+    }
+    if must && !out.status.success() {
+        bail!("HOOK_FAILED: {}", out.status.code().unwrap_or(-1));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod hook_tests {
+    use super::*;
+
+    #[test]
+    fn env_lines() {
+        let e = parse_env("A=1\n# note\n\n B = two words \nBAD\n=x\nC=a=b");
+        assert_eq!(e, vec![("A".into(), "1".into()), ("B".into(), "two words".into()), ("C".into(), "a=b".into())]);
+    }
+
+    #[test]
+    fn command_words() {
+        assert_eq!(split_command(r#"prime-run  "C:\Program Files\x.exe" -a"#), vec!["prime-run", r"C:\Program Files\x.exe", "-a"]);
+        assert_eq!(split_command("  "), Vec::<String>::new());
+        assert_eq!(split_command(r#"a "" b"#), vec!["a", "", "b"]);
+    }
 }

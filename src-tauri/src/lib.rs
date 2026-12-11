@@ -2,6 +2,8 @@ mod auth;
 mod backups;
 mod crash;
 mod discord;
+mod importers;
+mod jarmeta;
 mod servers;
 mod curseforge;
 mod describe;
@@ -574,7 +576,12 @@ async fn update_instance(st: State<'_, AppState>, instance: Instance) -> R<()> {
     current.jvm_args = instance.jvm_args;
     current.width = instance.width;
     current.height = instance.height;
-    current.group = instance.group;
+    current.group = instance.group.map(|g| g.trim().to_string()).filter(|g| !g.is_empty());
+    current.fullscreen = instance.fullscreen;
+    current.pre_launch = instance.pre_launch;
+    current.wrapper = instance.wrapper;
+    current.post_exit = instance.post_exit;
+    current.env = instance.env;
     instances::save(&st, &current).await.map_err(err)
 }
 
@@ -827,10 +834,16 @@ async fn mr_search(
     loader: Option<String>,
     offset: u32,
     sort: String,
+    category: Option<String>,
 ) -> R<serde_json::Value> {
-    modrinth::search(&st, &query, &project_type, game_version.as_deref(), loader.as_deref(), offset, &sort)
+    modrinth::search(&st, &query, &project_type, game_version.as_deref(), loader.as_deref(), offset, &sort, category.as_deref())
         .await
         .map_err(err)
+}
+
+#[tauri::command]
+async fn mr_categories(st: State<'_, AppState>, project_type: String) -> R<Vec<String>> {
+    modrinth::categories(&st, &project_type).await.map_err(err)
 }
 
 #[tauri::command]
@@ -1004,6 +1017,101 @@ async fn cf_import_pack(app: AppHandle, st: State<'_, AppState>, path: String) -
 }
 
 // ---- instance management ----
+
+/// Names and versions for content added by hand: from Modrinth by hash, else from inside the jar.
+#[tauri::command]
+async fn identify_content(st: State<'_, AppState>, id: String, kind: String) -> R<()> {
+    modrinth::identify(&st, &id, &kind).await.map_err(err)
+}
+
+/// Checks every game file of an instance by its hash and fetches again what
+/// is missing or wrong: the Minecraft jar, libraries, assets, Java, and the
+/// loader's launch profile, made anew.
+#[tauri::command]
+async fn repair_instance(app: AppHandle, st: State<'_, AppState>, id: String) -> R<()> {
+    if st.running.lock().await.contains_key(&id) {
+        return Err("ALREADY_RUNNING".into());
+    }
+    if !st.busy.lock().await.insert(id.clone()) {
+        return Err("BUSY".into());
+    }
+    let task = Task::new(&app, Some(&id), "repair");
+    let run = async {
+        let mut inst = instances::get(&st, &id).await?;
+        if let Some(v) = inst.version_id.take() {
+            let _ = tokio::fs::remove_file(st.paths.version_json(&v)).await;
+            let _ = tokio::fs::remove_dir_all(st.paths.natives().join(&v)).await;
+            instances::save(&st, &inst).await?;
+        }
+        let _ = tokio::fs::remove_dir_all(st.paths.natives().join(&inst.mc_version)).await;
+        net::VERIFY.scope(true, launch::prepare(&st, &mut inst, None, &task)).await?;
+        anyhow::Ok(())
+    };
+    let result = run.await;
+    st.busy.lock().await.remove(&id);
+    match result {
+        Ok(()) => {
+            task.finish();
+            Ok(())
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+/// Instances other launchers have, where they keep them by default.
+#[tauri::command]
+async fn scan_launchers() -> Vec<importers::Found> {
+    tokio::task::spawn_blocking(importers::scan_known).await.unwrap_or_default()
+}
+
+/// Instances in a folder the user picked.
+#[tauri::command]
+async fn scan_import_folder(path: String) -> Vec<importers::Found> {
+    tokio::task::spawn_blocking(move || importers::scan_folder(std::path::Path::new(&path))).await.unwrap_or_default()
+}
+
+/// Copies another launcher's instance into a new one, then installs the game for it.
+#[tauri::command]
+async fn import_launcher_instance(app: AppHandle, st: State<'_, AppState>, found: importers::Found) -> R<Instance> {
+    let task = Task::new(&app, None, "migrate");
+    match importers::import(&st, &found, &task).await {
+        Ok(inst) => {
+            task.finish();
+            spawn_install(app.clone(), inst.id.clone());
+            Ok(inst)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+/// Gives an instance a picture of the user's own, copied into its folder; with no path, takes it away.
+#[tauri::command]
+async fn set_instance_icon(st: State<'_, AppState>, id: String, path: Option<String>) -> R<Instance> {
+    let mut inst = instances::get(&st, &id).await.map_err(err)?;
+    let dir = st.paths.instance_dir(&id);
+    if let Some(old) = inst.icon.take() {
+        let _ = tokio::fs::remove_file(old).await;
+    }
+    if let Some(src) = path {
+        let src = std::path::PathBuf::from(src);
+        let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !["png", "jpg", "jpeg", "webp", "gif"].contains(&ext.as_str()) {
+            return Err("NOT_AN_IMAGE".into());
+        }
+        // a new name each time, so the picture shown is never an old cached one
+        let dest = dir.join(format!("icon-{}.{ext}", util::now_ms()));
+        tokio::fs::copy(&src, &dest).await.map_err(err)?;
+        inst.icon = Some(dest.display().to_string());
+    }
+    instances::save(&st, &inst).await.map_err(err)?;
+    Ok(inst)
+}
 
 #[tauri::command]
 async fn duplicate_instance(app: AppHandle, st: State<'_, AppState>, id: String, name: String) -> R<Instance> {
@@ -1235,6 +1343,13 @@ pub fn run() {
             manual_download_pick,
             import_mrpack,
             packs_in,
+            identify_content,
+            repair_instance,
+            scan_launchers,
+            scan_import_folder,
+            import_launcher_instance,
+            set_instance_icon,
+            mr_categories,
             cf_import_pack,
             duplicate_instance,
             change_instance_version,

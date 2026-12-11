@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Lang } from "./i18n";
 
 export type Loader = "vanilla" | "fabric" | "quilt" | "forge" | "neoforge";
 
@@ -20,10 +21,30 @@ export interface Instance {
   group: string | null;
   iconUrl: string | null;
   modpack: { projectId: string; versionId: string; title: string } | null;
+  /** a picture of the user's own, as a path on disk */
+  icon: string | null;
+  /** null follows the global setting */
+  fullscreen: boolean | null;
+  preLaunch: string | null;
+  wrapper: string | null;
+  postExit: string | null;
+  /** KEY=VALUE lines */
+  env: string | null;
+}
+
+/** An instance another launcher has. */
+export interface FoundInstance {
+  source: "prism" | "curseforge" | "modrinth" | "atlauncher" | "gdlauncher";
+  name: string;
+  mcVersion: string;
+  loader: Loader;
+  loaderVersion: string | null;
+  gameDir: string;
+  memoryMb: number | null;
 }
 
 export interface Settings {
-  language: "tr" | "en";
+  language: Lang;
   msClientId: string;
   memoryMb: number;
   jvmArgs: string;
@@ -44,6 +65,8 @@ export interface Settings {
   autoBackup: boolean;
   /** show the game being played on the Discord profile */
   discord: boolean;
+  /** start games fullscreen unless an instance says otherwise */
+  fullscreen: boolean;
 }
 
 export interface Account {
@@ -303,7 +326,9 @@ export const api = {
     loader: string | null;
     offset: number;
     sort: string;
+    category?: string | null;
   }) => invoke<SearchResult>("mr_search", q),
+  categories: (projectType: string) => invoke<string[]>("mr_categories", { projectType }),
   install: (instanceId: string, projectId: string, projectType: string, title: string) =>
     invoke<string[]>("mr_install", { instanceId, projectId, projectType, title }),
   installModpack: (projectId: string, title: string) => invoke<Instance>("mr_install_modpack", { projectId, title }),
@@ -322,6 +347,12 @@ export const api = {
   /** "curseforge" for a CurseForge modpack zip, else null */
   /** which of these files are modpacks: every .mrpack, and the zips that are CurseForge packs */
   packsIn: (paths: string[]) => invoke<string[]>("packs_in", { paths }),
+  identifyContent: (id: string, kind: ContentKind) => invoke<void>("identify_content", { id, kind }),
+  repair: (id: string) => invoke<void>("repair_instance", { id }),
+  scanLaunchers: () => invoke<FoundInstance[]>("scan_launchers"),
+  scanImportFolder: (path: string) => invoke<FoundInstance[]>("scan_import_folder", { path }),
+  importInstance: (found: FoundInstance) => invoke<Instance>("import_launcher_instance", { found }),
+  setIcon: (id: string, path: string | null) => invoke<Instance>("set_instance_icon", { id, path }),
   cfImportPack: (path: string) => invoke<PackInstall>("cf_import_pack", { path }),
 
   duplicate: (id: string, name: string) => invoke<Instance>("duplicate_instance", { id, name }),

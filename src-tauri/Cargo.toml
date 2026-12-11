@@ -1,6 +1,6 @@
 [package]
 name = "kerto"
-version = "2.2.3"
+version = "2.2.4"
 description = "Minecraft launcher"
 edition = "2021"
 
@@ -42,6 +42,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false, features = ["ht
 ammonia = "4.2.6"
 lol_html = "3.0.3"
 url = "2.5.9"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [profile.release]
 codegen-units = 1

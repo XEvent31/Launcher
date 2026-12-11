@@ -67,6 +67,12 @@ img { display: block; }
 .rail-account .avatar { border-radius: 8px; }
 .rail-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 4px 0; width: 100%; scrollbar-width: none; }
 .rail-list::-webkit-scrollbar { display: none; }
+.rail-section { display: flex; flex-direction: column; align-items: center; gap: 8px; flex: none; }
+.rail-section + .rail-section { padding-top: 8px; border-top: 1px solid var(--line); width: 48px; }
+.rail-group { width: 56px; display: flex; align-items: center; justify-content: center; gap: 2px; padding: 0; border: 0; background: transparent; color: var(--fg-3); font-size: 11px; line-height: 16px; }
+.rail-group span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rail-group svg { flex: none; }
+.rail-group:hover { color: var(--fg-1); }
 .tile {
   position: relative; flex: none;
   width: 48px; height: 48px; padding: 0;
@@ -339,6 +345,11 @@ textarea.input { height: auto; padding: 8px 12px; resize: vertical; font-family:
 .list-row.off .row-title, .list-row.off .thumb { opacity: 0.45; }
 .list-row.open { cursor: pointer; }
 .list-row.open:focus-visible { outline: 2px solid var(--line-2); outline-offset: -2px; }
+.import-list { max-height: 360px; overflow-y: auto; margin-top: 12px; }
+.import-list input[type="checkbox"] { accent-color: var(--fg-1); width: 16px; height: 16px; flex: none; }
+.icon-preview { position: relative; width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-2); overflow: hidden; display: flex; align-items: center; justify-content: center; flex: none; }
+.icon-preview img { width: 100%; height: 100%; object-fit: cover; }
+.icon-preview .tile-icon svg { width: 24px; height: 24px; }
 .thumb { width: 36px; height: 36px; border-radius: var(--r-sm); background: var(--bg-3); flex: none; object-fit: cover; display: flex; align-items: center; justify-content: center; color: var(--fg-3); }
 .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .row-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

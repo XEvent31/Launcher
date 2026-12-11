@@ -1,10 +1,11 @@
-import { FileUp } from "lucide-react";
+import { FileUp, MonitorDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, type Instance, type Loader, type LoaderVersion, type McVersion } from "../lib/api";
 import { useApp } from "../lib/app";
 import { useT } from "../lib/i18n";
 import { importPack, PACK_EXTENSIONS } from "../lib/packs";
+import { ImportLauncher } from "./ImportLauncher";
 import { LoaderIcon } from "./LoaderIcon";
 import { Dialog, LOADER_LABELS, Switch } from "./ui";
 
@@ -17,6 +18,8 @@ export function NewInstance({ onClose, edit }: { onClose: () => void; edit?: Ins
   const t = useT();
   const [versions, setVersions] = useState<McVersion[]>(versionCache ?? []);
   const [snapshots, setSnapshots] = useState(settings.showSnapshots);
+  const [old, setOld] = useState(false);
+  const [fromLauncher, setFromLauncher] = useState(false);
   const [mc, setMc] = useState(edit?.mcVersion ?? "");
   const [loader, setLoader] = useState<Loader>(edit?.loader ?? "fabric");
   const [loaderVersions, setLoaderVersions] = useState<LoaderVersion[] | null>(null);
@@ -30,8 +33,9 @@ export function NewInstance({ onClose, edit }: { onClose: () => void; edit?: Ins
   }, [fail]);
 
   const shown = useMemo(
-    () => versions.filter((v) => v.kind === "release" || (snapshots && v.kind === "snapshot") || v.id === edit?.mcVersion),
-    [versions, snapshots, edit?.mcVersion],
+    () => versions.filter((v) =>
+      v.kind === "release" || (snapshots && v.kind === "snapshot") || (old && v.kind.startsWith("old_")) || v.id === edit?.mcVersion),
+    [versions, snapshots, old, edit?.mcVersion],
   );
   useEffect(() => {
     if (!mc && shown.length) setMc(shown[0].id);
@@ -99,11 +103,13 @@ export function NewInstance({ onClose, edit }: { onClose: () => void; edit?: Ins
     }
   };
 
+  if (fromLauncher) return <ImportLauncher onClose={onClose} />;
+
   return (
     <Dialog
       title={edit ? t("edit.title") : t("new.title")}
       onClose={onClose}
-      width={560}
+      width={620}
       footer={
         edit ? (
           <>
@@ -112,10 +118,15 @@ export function NewInstance({ onClose, edit }: { onClose: () => void; edit?: Ins
           </>
         ) : (
           <>
-            <button className="btn ghost" style={{ marginRight: "auto" }} onClick={pickPack}>
+            <button className="btn ghost" onClick={pickPack}>
               <FileUp size={16} strokeWidth={1.5} />
               {t("new.import")}
             </button>
+            <button className="btn ghost" onClick={() => setFromLauncher(true)}>
+              <MonitorDown size={16} strokeWidth={1.5} />
+              {t("new.fromLauncher")}
+            </button>
+            <span style={{ flex: 1 }} />
             <button className="btn ghost" onClick={onClose}>{t("cancel")}</button>
             <button className="btn primary" disabled={!canCreate} onClick={create}>{t("create")}</button>
           </>
@@ -137,10 +148,16 @@ export function NewInstance({ onClose, edit }: { onClose: () => void; edit?: Ins
       <div className="field">
         <div className="row" style={{ justifyContent: "space-between" }}>
           <span className="field-label">{t("new.version")}</span>
-          <label className="row hint" style={{ cursor: "pointer" }}>
-            {t("new.snapshots")}
-            <Switch on={snapshots} onChange={setSnapshots} />
-          </label>
+          <div className="row" style={{ gap: 16 }}>
+            <label className="row hint" style={{ cursor: "pointer" }}>
+              {t("new.old")}
+              <Switch on={old} onChange={setOld} />
+            </label>
+            <label className="row hint" style={{ cursor: "pointer" }}>
+              {t("new.snapshots")}
+              <Switch on={snapshots} onChange={setSnapshots} />
+            </label>
+          </div>
         </div>
         <select className="select mono" value={mc} onChange={(e) => setMc(e.target.value)}>
           {shown.map((v) => (

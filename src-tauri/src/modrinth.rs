@@ -96,8 +96,12 @@ pub async fn search(
     loader: Option<&str>,
     offset: u32,
     sort: &str,
+    category: Option<&str>,
 ) -> Result<Value> {
     let mut facets = vec![json!([format!("project_type:{project_type}")])];
+    if let Some(c) = category.filter(|c| !c.is_empty()) {
+        facets.push(json!([format!("categories:{c}")]));
+    }
     if let Some(v) = game_version {
         facets.push(json!([format!("versions:{v}")]));
     }
@@ -117,6 +121,24 @@ pub async fn search(
         if sort.is_empty() { "relevance" } else { sort }
     );
     net::get_json(&st.http, &url).await
+}
+
+/// Modrinth's categories for one kind of project ("mod", "resourcepack",
+/// "shader", "modpack", "datapack"), by name; loaders and resolutions left out.
+pub async fn categories(st: &AppState, project_type: &str) -> Result<Vec<String>> {
+    let all: Vec<Value> =
+        net::get_json_cached(&st.http, &format!("{API}/tag/category"), &st.paths.cache().join("modrinth-categories.json"), std::time::Duration::from_secs(86400))
+            .await?;
+    // datapacks are listed under the mod categories
+    let wanted = if project_type == "datapack" { "mod" } else { project_type };
+    let mut names: Vec<String> = all
+        .iter()
+        .filter(|c| c["project_type"] == wanted && c["header"] == "categories")
+        .filter_map(|c| c["name"].as_str().map(str::to_string))
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
 }
 
 pub async fn project_info(st: &AppState, id: &str) -> Result<Value> {
@@ -335,6 +357,7 @@ pub async fn identify(st: &AppState, instance_id: &str, kind: &str) -> Result<()
     let mut index = instances::load_index(st, instance_id).await;
     let Ok(mut rd) = tokio::fs::read_dir(&dir).await else { return Ok(()) };
     let mut todo: Vec<(String, PathBuf)> = Vec::new();
+    let mut named_inside = false;
     while let Some(e) = rd.next_entry().await? {
         let name = e.file_name().to_string_lossy().to_string();
         let lower = name.to_lowercase();
@@ -343,12 +366,25 @@ pub async fn identify(st: &AppState, instance_id: &str, kind: &str) -> Result<()
             continue;
         }
         let key = index_key(dir_name, &name);
-        if index.get(&key).map(|m| !m.sha1.is_empty()).unwrap_or(false) {
-            continue;
+        match index.get_mut(&key) {
+            // hashed before, Modrinth did not know it, and it has no name yet
+            // (Kerto before 2.2.4 did not look inside jars): only the jar is read
+            Some(m) if !m.sha1.is_empty() && m.project_id.is_empty() && m.title.is_empty() => {
+                let path = e.path();
+                if let Ok(Some(j)) = tokio::task::spawn_blocking(move || crate::jarmeta::read(&path)).await {
+                    m.title = j.name;
+                    m.version_number = j.version;
+                    named_inside = true;
+                }
+            }
+            Some(m) if !m.sha1.is_empty() => {}
+            _ => todo.push((key, e.path())),
         }
-        todo.push((key, e.path()));
     }
     if todo.is_empty() {
+        if named_inside {
+            instances::save_index(st, instance_id, &index).await?;
+        }
         return Ok(());
     }
     let hashed: Vec<(String, String)> = tokio::task::spawn_blocking(move || {
@@ -398,7 +434,19 @@ pub async fn identify(st: &AppState, instance_id: &str, kind: &str) -> Result<()
                     url,
                 }
             }
-            None => ContentMeta { sha1: hash, ..existing.unwrap_or_default() },
+            None => {
+                let mut m = ContentMeta { sha1: hash, ..existing.unwrap_or_default() };
+                if m.title.is_empty() {
+                    let path = dir.join(key.split_once('/').map(|(_, f)| f).unwrap_or(&key));
+                    // the file may sit there switched off
+                    let path = if path.exists() { path } else { path.with_file_name(format!("{}.disabled", path.file_name().unwrap_or_default().to_string_lossy())) };
+                    if let Ok(Some(j)) = tokio::task::spawn_blocking(move || crate::jarmeta::read(&path)).await {
+                        m.title = j.name;
+                        m.version_number = j.version;
+                    }
+                }
+                m
+            }
         };
         index.insert(key, meta);
     }

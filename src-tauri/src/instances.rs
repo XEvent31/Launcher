@@ -27,6 +27,18 @@ pub struct Instance {
     pub group: Option<String>,
     pub icon_url: Option<String>,
     pub modpack: Option<ModpackRef>,
+    /// A picture of the user's own for the rail: a file in the instance folder.
+    pub icon: Option<String>,
+    /// Start the game fullscreen; None follows the global setting.
+    pub fullscreen: Option<bool>,
+    /// Run before the game starts; the launch waits for it, and stops if it fails.
+    pub pre_launch: Option<String>,
+    /// Put in front of the Java command, as in `prime-run` or a profiler.
+    pub wrapper: Option<String>,
+    /// Run after the game has closed.
+    pub post_exit: Option<String>,
+    /// Environment for the game and the commands above: one KEY=VALUE a line.
+    pub env: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -139,12 +151,17 @@ pub async fn duplicate(st: &AppState, id: &str, name: &str, progress: impl Fn(u6
         tokio::fs::copy(from.join(rel), &dest).await?;
         progress(i as u64 + 1, total);
     }
+    // the picture was copied along: point at the copy, not the original's
+    let icon = src.icon.as_deref().map(|p| {
+        std::path::Path::new(p).strip_prefix(&from).map(|rel| to.join(rel).display().to_string()).unwrap_or_else(|_| p.to_string())
+    });
     let inst = Instance {
         id: new_id,
         name: name.trim().to_string(),
         created: now_ms(),
         last_played: None,
         play_time: 0,
+        icon,
         ..src
     };
     tokio::fs::create_dir_all(st.paths.game_dir(&inst.id)).await?;
