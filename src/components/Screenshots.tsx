@@ -47,6 +47,7 @@ export function ShotCard({ inst, shots, index, dir, step }: {
           <span className="shot-card-count mono">{index + 1} / {shots.length}</span>
         </>
       )}
+      <ShotActions key={`a-${shots[index]}`} inst={inst} path={shots[index]} className="shot-card-actions" compact />
       {view !== null && <ShotViewer inst={inst} shots={shots} start={view} onClose={() => setView(null)} />}
     </div>
   );
@@ -58,19 +59,12 @@ export function ShotCard({ inst, shots, index, dir, step }: {
  */
 function ShotViewer({ inst, shots, start, onClose }: { inst: Instance; shots: string[]; start: number; onClose: () => void }) {
   const t = useT();
-  const { fail, bumpContent } = useApp();
   // the list as it was when opened, less what was deleted here
   const [list, setList] = useState(shots);
   const [i, setI] = useState(start);
-  const [copied, setCopied] = useState(false);
-  const [armed, setArmed] = useState(false);
   const path = list[Math.min(i, list.length - 1)];
   const step = useCallback((d: number) => setI((x) => (x + d + list.length) % list.length), [list.length]);
 
-  useEffect(() => {
-    setCopied(false);
-    setArmed(false);
-  }, [path]);
   useEffect(() => {
     if (!list.length) onClose();
   }, [list.length, onClose]);
@@ -84,6 +78,59 @@ function ShotViewer({ inst, shots, start, onClose }: { inst: Instance; shots: st
     return () => window.removeEventListener("keydown", key);
   }, [onClose, step]);
 
+  const deleted = () => {
+    const at = list.indexOf(path);
+    setList((l) => l.filter((p) => p !== path));
+    setI(Math.max(0, Math.min(at, list.length - 2)));
+  };
+
+  if (!path) return null;
+  const stop = (e: React.MouseEvent) => e.stopPropagation();
+  // on the body, so nothing on the stage holds it in
+  return createPortal(
+    <div className="viewer" onClick={onClose} role="dialog" aria-modal>
+      {/* the buttons sit on the picture and show while the pointer is on it */}
+      <div className="viewer-pic" onClick={stop}>
+        <img key={`p-${path}`} src={convertFileSrc(path)} alt="" />
+        <ShotActions key={`a-${path}`} inst={inst} path={path} className="viewer-bar" onDeleted={deleted} />
+      </div>
+      {list.length > 1 && (
+        <>
+          <button className="slide-nav prev" aria-label={t("shots.prev")} onClick={(e) => { stop(e); step(-1); }}>
+            <ChevronLeft size={22} strokeWidth={1.5} />
+          </button>
+          <button className="slide-nav next" aria-label={t("shots.next")} onClick={(e) => { stop(e); step(1); }}>
+            <ChevronRight size={22} strokeWidth={1.5} />
+          </button>
+        </>
+      )}
+      <span className="viewer-count mono">{list.indexOf(path) + 1} / {list.length}</span>
+      <button className="btn ghost icon viewer-close" aria-label={t("close")} onClick={onClose}>
+        <X size={18} strokeWidth={1.5} />
+      </button>
+    </div>,
+    document.body,
+  );
+}
+
+/**
+ * Copy, show in folder and delete for one screenshot. Delete asks once more
+ * before it goes; `compact` shows icons alone, for the small card.
+ */
+function ShotActions({ inst, path, className, compact, onDeleted }: {
+  inst: Instance;
+  path: string;
+  className: string;
+  compact?: boolean;
+  onDeleted?: () => void;
+}) {
+  const t = useT();
+  const { fail, bumpContent } = useApp();
+  const [copied, setCopied] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const size = compact ? 15 : 14;
+  const label = (k: Parameters<typeof t>[0]) => (compact ? null : t(k));
+
   const copy = async () => {
     try {
       await api.copyScreenshot(inst.id, path);
@@ -96,50 +143,31 @@ function ShotViewer({ inst, shots, start, onClose }: { inst: Instance; shots: st
     if (!armed) return setArmed(true);
     try {
       await api.deleteScreenshot(inst.id, path);
-      const at = list.indexOf(path);
-      setList((l) => l.filter((p) => p !== path));
-      setI(Math.max(0, Math.min(at, list.length - 2)));
+      onDeleted?.();
+      // the home screen loads its screenshots again
       bumpContent();
     } catch (e) {
       fail(e);
     }
   };
 
-  if (!path) return null;
-  const stop = (e: React.MouseEvent) => e.stopPropagation();
-  // on the body, so nothing on the stage holds it in
-  return createPortal(
-    <div className="viewer" onClick={onClose} role="dialog" aria-modal>
-      <img key={path} src={convertFileSrc(path)} alt="" onClick={stop} />
-      {list.length > 1 && (
-        <>
-          <button className="slide-nav prev" aria-label={t("shots.prev")} onClick={(e) => { stop(e); step(-1); }}>
-            <ChevronLeft size={22} strokeWidth={1.5} />
-          </button>
-          <button className="slide-nav next" aria-label={t("shots.next")} onClick={(e) => { stop(e); step(1); }}>
-            <ChevronRight size={22} strokeWidth={1.5} />
-          </button>
-        </>
-      )}
-      <div className="viewer-bar" onClick={stop}>
-        <span className="viewer-count mono">{list.indexOf(path) + 1} / {list.length}</span>
-        <button className="btn sm" onClick={copy}>
-          {copied ? <Check size={14} strokeWidth={1.5} /> : <Copy size={14} strokeWidth={1.5} />}
-          {copied ? t("shots.copied") : t("shots.copy")}
-        </button>
-        <button className="btn sm" onClick={() => revealItemInDir(path).catch(fail)}>
-          <FolderOpen size={14} strokeWidth={1.5} />
-          {t("shots.reveal")}
-        </button>
-        <button className={`btn sm danger ${armed ? "armed" : ""}`} onClick={remove} onMouseLeave={() => setArmed(false)}>
-          <Trash2 size={14} strokeWidth={1.5} />
-          {armed ? t("shots.deleteSure") : t("shots.delete")}
-        </button>
-      </div>
-      <button className="btn ghost icon viewer-close" aria-label={t("close")} onClick={onClose}>
-        <X size={18} strokeWidth={1.5} />
+  return (
+    <div className={className} onMouseLeave={() => setArmed(false)}>
+      <button className={`btn sm ${compact ? "icon" : ""}`} onClick={copy}
+        aria-label={copied ? t("shots.copied") : t("shots.copy")} title={copied ? t("shots.copied") : t("shots.copy")}>
+        {copied ? <Check size={size} strokeWidth={1.5} /> : <Copy size={size} strokeWidth={1.5} />}
+        {label(copied ? "shots.copied" : "shots.copy")}
       </button>
-    </div>,
-    document.body,
+      <button className={`btn sm ${compact ? "icon" : ""}`} onClick={() => revealItemInDir(path).catch(fail)}
+        aria-label={t("shots.reveal")} title={t("shots.reveal")}>
+        <FolderOpen size={size} strokeWidth={1.5} />
+        {label("shots.reveal")}
+      </button>
+      <button className={`btn sm danger ${armed ? "armed" : ""} ${compact && !armed ? "icon" : ""}`} onClick={remove}
+        onBlur={() => setArmed(false)} aria-label={armed ? t("shots.deleteSure") : t("shots.delete")} title={t("shots.delete")}>
+        <Trash2 size={size} strokeWidth={1.5} />
+        {armed ? t("shots.deleteSure") : label("shots.delete")}
+      </button>
+    </div>
   );
 }

@@ -1,38 +1,9 @@
 /**
  * Pictures at their best: image hosts often hand out a thumbnail or a resized
- * copy when the original is a few characters away. hdUrl finds the original;
- * a picture shown well above its own size is drawn with crisp pixels, which
+ * copy when the original is a few characters away; hd_url in describe.rs
+ * finds the original. Here, a picture shown well above its own size is drawn with crisp pixels, which
  * suits Minecraft better than a blur. Nothing invents detail that is not there.
  */
-
-/** The largest copy of a picture its host serves; the address as it is for hosts not known here. */
-export function hdUrl(url: string): string {
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return url;
-  }
-  const host = u.hostname;
-  if (host === "media.forgecdn.net") {
-    // CurseForge: /attachments/thumbnails/<a>/<b>/<w>/<h>/<file> is a resized /attachments/<a>/<b>/<file>
-    u.pathname = u.pathname.replace(/^\/attachments\/thumbnails\/(\d+)\/(\d+)\/\d+\/\d+\//, "/attachments/$1/$2/");
-  } else if (host === "i.imgur.com") {
-    // Imgur ids are 5 or 7 characters; one more letter asks for a smaller size
-    u.pathname = u.pathname.replace(/^\/([A-Za-z0-9]{7}|[A-Za-z0-9]{5})[sbtmlh]\.(png|jpe?g|gif|webp)$/i, "/$1.$2");
-  } else if (host === "media.discordapp.net") {
-    // Discord's media proxy shrinks to width and height
-    u.searchParams.delete("width");
-    u.searchParams.delete("height");
-  } else if (host === "i.ytimg.com") {
-    // YouTube thumbnails come in sizes; hqdefault is there for every video
-    u.pathname = u.pathname.replace(/\/(default|mqdefault|sddefault)\.jpg$/, "/hqdefault.jpg");
-  } else if (host.endsWith("googleusercontent.com")) {
-    // Google image sizes ride on the end: =w400-h300, =s200
-    u.pathname = u.pathname.replace(/=([swh]\d+(-[swh]\d+)*)(-[a-z]+)*$/, "=s0");
-  }
-  return u.href;
-}
 
 /** How far above its own size a picture is shown before its pixels are drawn crisp. */
 const CRISP_FROM = 1.75;

@@ -11,9 +11,13 @@ pub struct ProjectPage {
     pub id: String,
     pub title: String,
     pub summary: String,
-    /// the long description: Markdown from Modrinth, HTML from CurseForge
+    /// the long description as the site gives it: Markdown from Modrinth, HTML from CurseForge
+    #[serde(skip)]
     pub body: String,
+    #[serde(skip)]
     pub body_is_html: bool,
+    /// the long description as clean HTML for the page (see describe.rs)
+    pub html: String,
     pub icon: Option<String>,
     pub authors: Vec<String>,
     pub downloads: u64,
@@ -44,6 +48,21 @@ pub struct Link {
     /// source, issues, wiki, discord or donate
     pub kind: &'static str,
     pub url: String,
+}
+
+impl ProjectPage {
+    /// Fills in `html` from the description and asks for the gallery's largest copies.
+    pub async fn finish(mut self, lang: String) -> anyhow::Result<Self> {
+        tokio::task::spawn_blocking(move || {
+            self.html = crate::describe::body_html(&std::mem::take(&mut self.body), self.body_is_html, self.source, &lang);
+            for s in &mut self.gallery {
+                s.url = crate::describe::hd_url(&s.url);
+            }
+            self
+        })
+        .await
+        .map_err(Into::into)
+    }
 }
 
 /// A link when the site gave a non-empty http(s) address for it.

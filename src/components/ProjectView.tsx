@@ -3,12 +3,11 @@ import {
   ArrowLeft, BookOpen, Bug, ChevronLeft, ChevronRight, Code, Download, ExternalLink, HandCoins, Heart, MessageCircle, Package,
   RefreshCw,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorCode, type ProjectPage } from "../lib/api";
 import { useApp } from "../lib/app";
 import { errorText, formatCount, formatRelative, useT, type Key } from "../lib/i18n";
-import { hdUrl, sharpen, watchPictures } from "../lib/hd";
-import { markdownToHtml, sanitize } from "../lib/markdown";
+import { sharpen, watchPictures } from "../lib/hd";
 
 const LINK_ICONS: Record<ProjectPage["links"][number]["kind"], typeof Code> = {
   source: Code,
@@ -16,12 +15,6 @@ const LINK_ICONS: Record<ProjectPage["links"][number]["kind"], typeof Code> = {
   wiki: BookOpen,
   discord: MessageCircle,
   donate: HandCoins,
-};
-
-/** Relative links and pictures in a description point at the project's site. */
-const SITE: Record<ProjectPage["source"], string> = {
-  modrinth: "https://modrinth.com/",
-  curseforge: "https://www.curseforge.com/",
 };
 
 /**
@@ -64,11 +57,8 @@ export function ProjectView({ source, id, onBack, action }: {
     };
   }, [onBack]);
 
-  const html = useMemo(
-    () => (page ? sanitize(page.bodyIsHtml ? page.body : markdownToHtml(page.body), SITE[page.source], t("project.video")) : ""),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [page],
-  );
+  // made and cleaned in Rust (describe.rs)
+  const html = page?.html ?? "";
 
   // the description's pictures: crisp when enlarged, back to the given copy if the larger one fails
   const prose = useRef<HTMLDivElement>(null);
@@ -221,7 +211,8 @@ function Gallery({ shots }: { shots: ProjectPage["gallery"] }) {
  * when shown well above its own size.
  */
 function SharpImage({ src, preview, alt }: { src: string; preview: string; alt: string }) {
-  const best = hdUrl(src);
+  // the gallery's addresses already ask for the largest copy (describe.rs)
+  const best = src;
   const [shown, setShown] = useState(preview || best);
   useEffect(() => {
     setShown(preview || best);

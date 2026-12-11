@@ -24,12 +24,6 @@ export async function importPack(
 }
 
 /** Which of these dropped files are modpacks: every .mrpack, and the zips that are CurseForge packs. */
-export async function packsIn(paths: string[]): Promise<string[]> {
-  const out: string[] = [];
-  for (const p of paths) {
-    const low = p.toLowerCase();
-    if (low.endsWith(".mrpack")) out.push(p);
-    else if (low.endsWith(".zip") && (await api.packKind(p).catch(() => null)) === "curseforge") out.push(p);
-  }
-  return out;
+export function packsIn(paths: string[]): Promise<string[]> {
+  return api.packsIn(paths).catch(() => []);
 }

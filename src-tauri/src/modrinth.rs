@@ -74,6 +74,7 @@ pub async fn project_page(st: &AppState, id: &str) -> Result<crate::page::Projec
         summary: p["description"].as_str().unwrap_or("").to_string(),
         body: p["body"].as_str().unwrap_or("").to_string(),
         body_is_html: false,
+        html: String::new(),
         icon: some_text(p["icon_url"].as_str()),
         authors,
         downloads: p["downloads"].as_u64().unwrap_or(0),

@@ -630,11 +630,29 @@ img.crisp { image-rendering: pixelated; }
 .shot-card-nav:hover { background: rgba(20, 20, 21, 0.95); }
 .shot-card-nav.prev { left: 8px; }
 .shot-card-nav.next { right: 8px; }
+/* copy, show and delete: over the card's top right, while the pointer is on the card */
+.shot-card-actions {
+  position: absolute; top: 8px; right: 8px; z-index: 2; display: flex; gap: 4px; padding: 4px; border-radius: 10px;
+  background: rgba(20, 20, 21, 0.8); border: 1px solid var(--line-2);
+  opacity: 0; transform: translateY(-4px); pointer-events: none; transition: opacity 160ms var(--ease), transform 160ms var(--ease);
+}
+.shot-card-actions .btn.sm { height: 28px; }
+.shot-card-actions .btn.sm.icon { width: 28px; padding: 0; }
+.shot-card:hover .shot-card-actions, .shot-card-actions:focus-within { opacity: 1; transform: none; pointer-events: auto; }
+@media (hover: none) { .shot-card-actions { opacity: 1; transform: none; pointer-events: auto; } }
 .shot-card-count { position: absolute; right: 8px; bottom: 8px; z-index: 1; padding: 2px 7px; border-radius: 6px; background: rgba(20, 20, 21, 0.7); font-size: 11px; line-height: 16px; color: var(--fg-2); pointer-events: none; }
 /* one screenshot over the whole window */
 .viewer { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; background: rgba(8, 8, 9, 0.92); animation: fade 200ms var(--ease) both; }
-.viewer img { max-width: calc(100vw - 176px); max-height: calc(100vh - 136px); margin-bottom: 32px; border-radius: var(--r); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); animation: fade 240ms var(--ease) both; }
+.viewer-pic { position: relative; }
+.viewer-pic img { display: block; max-width: calc(100vw - 176px); max-height: calc(100vh - 104px); border-radius: var(--r); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); animation: fade 240ms var(--ease) both; }
 .viewer .slide-nav { position: fixed; }
-.viewer-bar { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; }
-.viewer-count { min-width: 56px; font-size: 12px; color: var(--fg-2); }
+/* over the picture's bottom edge, only while the pointer is on the picture (or a key is on a button) */
+.viewer-bar {
+  position: absolute; left: 50%; bottom: 16px; display: flex; gap: 8px; padding: 6px; border-radius: 12px;
+  background: rgba(20, 20, 21, 0.82); border: 1px solid var(--line-2); backdrop-filter: blur(8px);
+  opacity: 0; transform: translate(-50%, 6px); pointer-events: none; transition: opacity 160ms var(--ease), transform 160ms var(--ease);
+}
+.viewer-pic:hover .viewer-bar, .viewer-bar:focus-within { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+@media (hover: none) { .viewer-bar { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; } }
+.viewer-count { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); font-size: 12px; color: var(--fg-2); }
 .viewer-close { position: fixed; top: 16px; right: 16px; }

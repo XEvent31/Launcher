@@ -1,6 +1,6 @@
 [package]
 name = "kerto"
-version = "2.2.0"
+version = "2.2.3"
 description = "Minecraft launcher"
 edition = "2021"
 
@@ -38,6 +38,10 @@ tauri-plugin-process = "2.4.0"
 tauri-plugin-single-instance = "2.5.5"
 arboard = "3.7.0"
 discord-rich-presence = "1.1.0"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+ammonia = "4.2.6"
+lol_html = "3.0.3"
+url = "2.5.9"
 
 [profile.release]
 codegen-units = 1

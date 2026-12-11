@@ -2,12 +2,12 @@ import {
   Archive, ArchiveRestore, ArrowUpCircle, Braces, Copy, Download, FileDown, FolderOpen, Layers, Package, Palette, Plus, Puzzle, RefreshCw, Search, Sun,
   Trash2,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { save } from "@tauri-apps/plugin-dialog";
-import { api, type Backup, type ContentItem, type ContentKind, type Instance, type InstanceFolder, type Update, type World } from "../lib/api";
+import { api, type Backup, type ContentItem, type ContentKind, type Instance, type InstanceFolder, type LogLine, type Update, type World } from "../lib/api";
 import { useApp } from "../lib/app";
 import { formatBytes, formatRelative, useT } from "../lib/i18n";
 import { NewInstance } from "./NewInstance";
@@ -378,12 +378,10 @@ export function WorldsTab({ inst }: { inst: Instance }) {
   );
 }
 
-function lineClass(l: string) {
-  if (l.startsWith("[kerto]")) return "meta";
-  if (/\/(ERROR|FATAL)\]|Exception|^\s+at /.test(l)) return "error";
-  if (/\/WARN\]/.test(l)) return "warn";
-  return "";
-}
+/** One log line, coloured as Rust says (line_kind in state.rs); drawn once, not again as more lines come. */
+const LogRow = memo(function LogRow({ line }: { line: LogLine }) {
+  return <div className={line.kind}>{line.text}</div>;
+});
 
 export function LogTab({ inst }: { inst: Instance }) {
   return <LogView id={inst.id} />;
@@ -392,7 +390,7 @@ export function LogTab({ inst }: { inst: Instance }) {
 /** The game's log, live while it runs: in the Log tab and in the log window. */
 export function LogView({ id }: { id: string }) {
   const t = useT();
-  const [lines, setLines] = useState<string[]>([]);
+  const [lines, setLines] = useState<LogLine[]>([]);
   const [q, setQ] = useState("");
   const [copied, setCopied] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -401,7 +399,8 @@ export function LogView({ id }: { id: string }) {
   useEffect(() => {
     let alive = true;
     api.logs(id).then((l) => alive && setLines(l));
-    const un = listen<{ instance: string; lines: string[] }>("game-log", (e) => {
+    // Rust sends the lines in batches (launch.rs), not one message a line
+    const un = listen<{ instance: string; lines: LogLine[] }>("game-log", (e) => {
       if (e.payload.instance !== id) return;
       setLines((prev) => {
         const next = prev.concat(e.payload.lines);
@@ -420,7 +419,10 @@ export function LogView({ id }: { id: string }) {
     if (stick.current && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [lines]);
 
-  const shown = q ? lines.filter((l) => l.toLowerCase().includes(q.toLowerCase())) : lines;
+  const shown = useMemo(() => {
+    const needle = q.toLowerCase();
+    return needle ? lines.filter((l) => l.text.toLowerCase().includes(needle)) : lines;
+  }, [lines, q]);
 
   return (
     <>
@@ -434,7 +436,7 @@ export function LogView({ id }: { id: string }) {
           className="btn"
           disabled={!lines.length}
           onClick={() => {
-            navigator.clipboard.writeText(lines.join("\n"));
+            navigator.clipboard.writeText(lines.map((l) => l.text).join("\n"));
             setCopied(true);
             setTimeout(() => setCopied(false), 1500);
           }}
@@ -454,11 +456,7 @@ export function LogView({ id }: { id: string }) {
         {shown.length === 0 ? (
           <span className="meta">{t("instance.logEmpty")}</span>
         ) : (
-          shown.map((l, i) => (
-            <div key={i} className={lineClass(l)}>
-              {l}
-            </div>
-          ))
+          shown.map((l) => <LogRow key={l.n} line={l} />)
         )}
       </div>
     </>

@@ -4,6 +4,7 @@ mod crash;
 mod discord;
 mod servers;
 mod curseforge;
+mod describe;
 mod instances;
 mod java;
 mod launch;
@@ -738,8 +739,8 @@ async fn running_instances(st: State<'_, AppState>) -> R<Vec<String>> {
 }
 
 #[tauri::command]
-fn instance_logs(st: State<'_, AppState>, id: String) -> Vec<String> {
-    st.logs.lock().unwrap().get(&id).map(|b| b.iter().cloned().collect()).unwrap_or_default()
+fn instance_logs(st: State<'_, AppState>, id: String) -> Vec<state::LogLine> {
+    st.log_lines(&id)
 }
 
 // ---- accounts ----
@@ -807,12 +808,14 @@ async fn remove_account(st: State<'_, AppState>, uuid: String) -> R<Vec<auth::Ac
 
 #[tauri::command]
 async fn mr_project(st: State<'_, AppState>, id: String) -> R<page::ProjectPage> {
-    modrinth::project_page(&st, &id).await.map_err(err)
+    let page = modrinth::project_page(&st, &id).await.map_err(err)?;
+    page.finish(st.settings.read().await.language.clone()).await.map_err(err)
 }
 
 #[tauri::command]
 async fn cf_project(st: State<'_, AppState>, id: u64) -> R<page::ProjectPage> {
-    curseforge::project_page(&st, id).await.map_err(err)
+    let page = curseforge::project_page(&st, id).await.map_err(err)?;
+    page.finish(st.settings.read().await.language.clone()).await.map_err(err)
 }
 
 #[tauri::command]
@@ -969,14 +972,19 @@ async fn import_mrpack(app: AppHandle, st: State<'_, AppState>, path: String) ->
     }
 }
 
-/// "curseforge" for a CurseForge modpack zip, else nothing: a plain zip is a
-/// resource pack or a shader.
+/// Which of these dropped files are modpacks: every .mrpack, and the zips that
+/// are CurseForge packs (a plain zip is a resource pack or a shader). All are
+/// looked at side by side, in the order given.
 #[tauri::command]
-async fn pack_kind(path: String) -> Option<&'static str> {
-    tokio::task::spawn_blocking(move || curseforge::is_pack(std::path::Path::new(&path)).then_some("curseforge"))
-        .await
-        .ok()
-        .flatten()
+async fn packs_in(paths: Vec<String>) -> Vec<String> {
+    let checks = paths.into_iter().map(|p| {
+        tokio::task::spawn_blocking(move || {
+            let low = p.to_lowercase();
+            let pack = low.ends_with(".mrpack") || (low.ends_with(".zip") && curseforge::is_pack(std::path::Path::new(&p)));
+            pack.then_some(p)
+        })
+    });
+    futures::future::join_all(checks).await.into_iter().filter_map(|r| r.ok().flatten()).collect()
 }
 
 #[tauri::command]
@@ -1226,7 +1234,7 @@ pub fn run() {
             manual_download_cancel,
             manual_download_pick,
             import_mrpack,
-            pack_kind,
+            packs_in,
             cf_import_pack,
             duplicate_instance,
             change_instance_version,

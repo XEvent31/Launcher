@@ -169,6 +169,7 @@ pub async fn project_page(st: &AppState, mod_id: u64) -> Result<crate::page::Pro
         summary: p["summary"].as_str().unwrap_or("").to_string(),
         body: description.ok().and_then(|d| d["data"].as_str().map(str::to_string)).unwrap_or_default(),
         body_is_html: true,
+        html: String::new(),
         // the full logo: the page shows it larger than the list's thumbnail
         icon: some_text(p["logo"]["url"].as_str()).or_else(|| some_text(p["logo"]["thumbnailUrl"].as_str())),
         authors: names(&p["authors"], "name"),

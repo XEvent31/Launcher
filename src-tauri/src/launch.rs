@@ -4,7 +4,7 @@ use crate::java;
 use crate::loaders;
 use crate::mojang::{self, Arg, Features, OneOrMany};
 use crate::net::{self, Dl};
-use crate::state::{AppState, RunningGame};
+use crate::state::{AppState, LogLine, RunningGame};
 use crate::task::Task;
 use crate::util::now_ms;
 use anyhow::{bail, Context, Result};
@@ -203,7 +203,7 @@ pub async fn prepare(st: &AppState, inst: &mut Instance, account: Option<&Accoun
 #[derive(Serialize, Clone)]
 struct LogEvent<'a> {
     instance: &'a str,
-    lines: Vec<String>,
+    lines: Vec<LogLine>,
 }
 
 #[derive(Serialize, Clone)]
@@ -314,7 +314,7 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
     let st = app.state::<AppState>();
     let id = inst.id.clone();
     {
-        st.logs.lock().unwrap().remove(&id);
+        st.logs.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         let shown: Vec<String> = p
             .args
             .iter()
@@ -369,6 +369,28 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
         crate::logwin::open(&app, &id, &inst.name);
     }
 
+    // Lines are kept as they come, for the crash check, and go to the log view
+    // in batches: a modded start prints thousands of lines in seconds, and one
+    // message per line would have the view redraw for every one of them.
+    let (log_tx, mut log_rx) = tokio::sync::mpsc::unbounded_channel::<LogLine>();
+    {
+        let app = app.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            while let Some(first) = log_rx.recv().await {
+                let mut lines = vec![first];
+                let until = tokio::time::Instant::now() + std::time::Duration::from_millis(40);
+                while lines.len() < 2000 {
+                    match tokio::time::timeout_at(until, log_rx.recv()).await {
+                        Ok(Some(l)) => lines.push(l),
+                        _ => break,
+                    }
+                }
+                let _ = app.emit("game-log", LogEvent { instance: &id, lines });
+            }
+        });
+    }
+
     for (stream, is_err) in [
         (child.stdout.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), false),
         (child.stderr.take().map(|s| Box::new(s) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), true),
@@ -376,6 +398,7 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
         let Some(stream) = stream else { continue };
         let app = app.clone();
         let id = id.clone();
+        let log_tx = log_tx.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(stream).split(b'\n');
             let mut parser = LogParser::default();
@@ -386,10 +409,9 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
                     continue;
                 }
                 let st = app.state::<AppState>();
-                for l in &lines {
-                    st.push_log(&id, l.clone());
+                for l in lines {
+                    let _ = log_tx.send(st.push_log(&id, l));
                 }
-                let _ = app.emit("game-log", LogEvent { instance: &id, lines });
             }
         });
     }
@@ -428,7 +450,7 @@ async fn spawn_game(app: AppHandle, inst: Instance, p: Prepared, account: &Accou
         let code = status.and_then(|s| s.code());
         let failed = !stopped && (status.is_some_and(|s| !s.success()) || crate::crash::wrote_report(&game_dir, since));
         let crash = failed.then(|| {
-            let log: Vec<String> = st.logs.lock().unwrap().get(&id).map(|l| l.iter().cloned().collect()).unwrap_or_default();
+            let log: Vec<String> = st.log_lines(&id).into_iter().map(|l| l.text).collect();
             crate::crash::analyze(&log, &game_dir, since, code)
         });
         let _ = app.emit("game-exit", ExitEvent { instance: id.clone(), code, crash });

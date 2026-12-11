@@ -211,14 +211,20 @@ export interface ManualDownload {
 }
 
 /** A project's page, from Modrinth or CurseForge. */
+/** One line of a game's log; `n` tells lines apart, `kind` colours it. */
+export interface LogLine {
+  n: number;
+  text: string;
+  kind: "" | "meta" | "error" | "warn";
+}
+
 export interface ProjectPage {
   source: "modrinth" | "curseforge";
   id: string;
   title: string;
   summary: string;
-  /** Markdown from Modrinth, HTML from CurseForge */
-  body: string;
-  bodyIsHtml: boolean;
+  /** the long description as clean HTML, made in Rust (describe.rs) */
+  html: string;
   icon: string | null;
   authors: string[];
   downloads: number;
@@ -275,7 +281,7 @@ export const api = {
   copyScreenshot: (id: string, path: string) => invoke<void>("copy_screenshot", { id, path }),
   kill: (id: string) => invoke<void>("kill_instance", { id }),
   running: () => invoke<string[]>("running_instances"),
-  logs: (id: string) => invoke<string[]>("instance_logs", { id }),
+  logs: (id: string) => invoke<LogLine[]>("instance_logs", { id }),
 
   accounts: () => invoke<Account[]>("list_accounts"),
   addOffline: (name: string) => invoke<Account[]>("add_offline_account", { name }),
@@ -314,7 +320,8 @@ export const api = {
   manualPick: (id: string, fileId: number, path: string) => invoke<void>("manual_download_pick", { id, fileId, path }),
   importMrpack: (path: string) => invoke<Instance>("import_mrpack", { path }),
   /** "curseforge" for a CurseForge modpack zip, else null */
-  packKind: (path: string) => invoke<"curseforge" | null>("pack_kind", { path }),
+  /** which of these files are modpacks: every .mrpack, and the zips that are CurseForge packs */
+  packsIn: (paths: string[]) => invoke<string[]>("packs_in", { paths }),
   cfImportPack: (path: string) => invoke<PackInstall>("cf_import_pack", { path }),
 
   duplicate: (id: string, name: string) => invoke<Instance>("duplicate_instance", { id, name }),
