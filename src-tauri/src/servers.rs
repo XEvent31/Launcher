@@ -318,6 +318,18 @@ pub fn join_args(mc: &str, address: &str) -> Result<Vec<String>> {
     Ok(vec!["--server".into(), host.into(), "--port".into(), port.to_string()])
 }
 
+/// The game arguments that open the world in saves/`folder` as soon as the
+/// game is up. Only 1.20 and later can.
+pub fn world_args(mc: &str, folder: &str) -> Result<Vec<String>> {
+    if !crate::util::plain_name(folder) {
+        bail!("NO_WORLD");
+    }
+    if !has_quick_play(mc) {
+        bail!("QUICKPLAY_OLD");
+    }
+    Ok(vec!["--quickPlaySingleplayer".into(), folder.into()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,5 +389,12 @@ mod tests {
         assert_eq!(join_args("1.19.2", "a.b:25570").unwrap(), ["--server", "a.b", "--port", "25570"]);
         assert_eq!(join_args("1.12.2", "a.b").unwrap(), ["--server", "a.b", "--port", "25565"]);
         assert!(join_args("1.20", " ").is_err());
+    }
+
+    #[test]
+    fn world_arguments() {
+        assert_eq!(world_args("1.21.1", "New World").unwrap(), ["--quickPlaySingleplayer", "New World"]);
+        assert!(world_args("1.19.4", "New World").is_err());
+        assert!(world_args("1.21", "../x").is_err());
     }
 }

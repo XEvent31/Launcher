@@ -1,6 +1,6 @@
 [package]
 name = "kerto"
-version = "2.2.5"
+version = "3.0.0"
 description = "Minecraft launcher"
 edition = "2021"
 
@@ -43,6 +43,7 @@ ammonia = "4.2.6"
 lol_html = "3.0.3"
 url = "2.5.9"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+hickory-resolver = "0.26.4"
 
 [profile.release]
 codegen-units = 1

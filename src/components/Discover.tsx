@@ -4,6 +4,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ContentKind, type World, type WorldInstall } from "../lib/api";
+import { reportMissing } from "../lib/packs";
 import { useApp, type DiscoverKind } from "../lib/app";
 import { formatCount, formatRelative, useT, type Key } from "../lib/i18n";
 import { Pager, ProjectView } from "./ProjectView";
@@ -15,6 +16,7 @@ const PAGE = 20;
 
 /** One result, from Modrinth or CurseForge. */
 interface Row {
+  source: "modrinth" | "curseforge";
   id: string;
   title: string;
   author: string;
@@ -26,6 +28,9 @@ interface Row {
   url?: string | null;
   blocked?: boolean;
 }
+
+/** Tells a result apart from the other site's: their ids can look alike. */
+const keyOf = (row: Row) => (row.source === "curseforge" ? `cf:${row.id}` : row.id);
 
 const KIND_ICONS: Record<DiscoverKind, typeof Puzzle> = {
   mod: Puzzle,
@@ -105,7 +110,10 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
   useEffect(() => {
     if (!target || !content) return setInstalled(new Set());
     api.listContent(target.id, kind as ContentKind)
-      .then((items) => setInstalled(new Set(items.map((i) => i.meta?.projectId).filter(Boolean) as string[])))
+      .then((items) => setInstalled(new Set(items.flatMap((i) => [
+        i.meta?.projectId,
+        i.meta?.cfId ? `cf:${i.meta.cfId}` : null,
+      ]).filter(Boolean) as string[])))
       .catch(() => setInstalled(new Set()));
   }, [target?.id, kind, content, contentRev]);
 
@@ -126,8 +134,21 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
       let count: number;
       if (isWorld) {
         const r = await api.cfSearchWorlds(query, target && !allVersions ? target.mcVersion : null, offset, sort);
-        found = r.hits;
+        found = r.hits.map((h) => ({ ...h, source: "curseforge" as const }));
         count = r.total;
+      } else if (!isDatapack) {
+        // Modrinth and CurseForge together, each project once
+        const r = await api.discover({
+          query,
+          kind,
+          gameVersion: usesTarget && target ? target.mcVersion : null,
+          loader: usesTarget && target ? target.loader : null,
+          page: p,
+          sort,
+          category: category || null,
+        });
+        found = r.hits;
+        count = r.pages * PAGE;
       } else {
         const r = await api.search({
           query,
@@ -139,6 +160,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
           category: category || null,
         });
         found = r.hits.map((h) => ({
+          source: "modrinth" as const,
           id: h.project_id, title: h.title, author: h.author, description: h.description,
           icon: h.icon_url, downloads: h.downloads, updated: h.date_modified,
         }));
@@ -163,10 +185,19 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
   }, [query, kind, sort, target?.id, allVersions, category]);
 
   const install = async (row: Row) => {
-    setInstalling((s) => new Set(s).add(row.id));
+    const key = keyOf(row);
+    const fromCf = row.source === "curseforge";
+    setInstalling((s) => new Set(s).add(key));
     try {
       if (kind === "modpack") {
-        const inst = await api.installModpack(row.id, row.title);
+        let inst;
+        if (fromCf) {
+          const r = await api.cfInstallModpack(Number(row.id), row.title);
+          reportMissing(r.missing, toast, t);
+          inst = r.instance;
+        } else {
+          inst = await api.installModpack(row.id, row.title);
+        }
         await refreshInstances();
         select(inst.id);
         go({ name: "home" });
@@ -187,9 +218,14 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
         if (!worldId) return toast("error", t("datapack.needWorld"));
         const title = await api.installDatapack(target.id, worldId, row.id, row.title);
         toast("ok", t("datapack.added", { t: title, w: worlds.find((w) => w.folder === worldId)?.name ?? worldId }));
+      } else if (fromCf) {
+        const r = await api.cfInstall(target.id, Number(row.id), row.title);
+        setInstalled((s) => new Set(s).add(key));
+        toast("ok", t("discover.added", { t: r.installed.join(", ") }));
+        reportMissing(r.missing, toast, t);
       } else {
         const titles = await api.install(target.id, row.id, kind, row.title);
-        setInstalled((s) => new Set(s).add(row.id));
+        setInstalled((s) => new Set(s).add(key));
         toast("ok", t("discover.added", { t: titles.join(", ") }));
       }
     } catch (e) {
@@ -197,7 +233,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
     } finally {
       setInstalling((s) => {
         const n = new Set(s);
-        n.delete(row.id);
+        n.delete(key);
         return n;
       });
     }
@@ -205,7 +241,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
 
   /** What a result offers: install it, or say it is installed. */
   const actionFor = (row: Row) => {
-    const busy = installing.has(row.id);
+    const busy = installing.has(keyOf(row));
     if (kind === "modpack") {
       return (
         <button className="btn" disabled={busy} onClick={() => install(row)}>
@@ -214,7 +250,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
         </button>
       );
     }
-    if (installed.has(row.id)) {
+    if (installed.has(keyOf(row))) {
       return (
         <button className="btn ghost" disabled>
           <Check size={16} strokeWidth={1.5} />
@@ -243,7 +279,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
   if (open) {
     return (
       <div className="page">
-        <ProjectView source={isWorld ? "curseforge" : "modrinth"} id={open.id} onBack={closeRow} action={actionFor(open)} />
+        <ProjectView source={open.source} id={open.id} onBack={closeRow} action={actionFor(open)} />
       </div>
     );
   }
@@ -377,7 +413,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
           {rows.map((row) => {
             return (
               // the whole row opens the project's page; its button installs
-              <div key={row.id} className="list-row result open" role="button" tabIndex={0} onClick={() => openRow(row)}
+              <div key={keyOf(row)} className="list-row result open" role="button" tabIndex={0} onClick={() => openRow(row)}
                 onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && openRow(row)}>
                 {row.icon ? (
                   <img className="thumb" src={row.icon} alt="" loading="lazy" />
@@ -392,6 +428,7 @@ export function Discover({ target: initialTarget, kind: initialKind, world: init
                   <span className="facts">
                     <span><Download size={14} strokeWidth={1.5} /><span className="num">{formatCount(t.lang, row.downloads)}</span></span>
                     {row.updated && <span><RefreshCw size={14} strokeWidth={1.5} />{formatRelative(t.lang, Date.parse(row.updated))}</span>}
+                    {!isWorld && <span className="source">{row.source === "curseforge" ? "CurseForge" : "Modrinth"}</span>}
                     {/* its author allows downloads on CurseForge's site only: the install asks for it there */}
                     {row.blocked && <span><ExternalLink size={14} strokeWidth={1.5} />{t("world.byHand")}</span>}
                   </span>

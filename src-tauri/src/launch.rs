@@ -273,8 +273,15 @@ impl LogParser {
     }
 }
 
-/// Starts the game; with `server`, it joins that server as soon as it is up.
-pub async fn launch(app: AppHandle, instance_id: String, server: Option<String>) -> Result<()> {
+/// What the game goes into as soon as it is up, past the title screen.
+pub enum Entry {
+    Menu,
+    Server(String),
+    World(String),
+}
+
+/// Starts the game; with a server or a world, it goes straight into it.
+pub async fn launch(app: AppHandle, instance_id: String, into: Entry) -> Result<()> {
     let st = app.state::<AppState>();
     if st.running.lock().await.contains_key(&instance_id) {
         bail!("ALREADY_RUNNING");
@@ -282,22 +289,26 @@ pub async fn launch(app: AppHandle, instance_id: String, server: Option<String>)
     if !st.busy.lock().await.insert(instance_id.clone()) {
         bail!("BUSY");
     }
-    let result = launch_inner(&app, &st, &instance_id, server.as_deref()).await;
+    let result = launch_inner(&app, &st, &instance_id, &into).await;
     st.busy.lock().await.remove(&instance_id);
     result
 }
 
-async fn launch_inner(app: &AppHandle, st: &AppState, instance_id: &str, server: Option<&str>) -> Result<()> {
+async fn launch_inner(app: &AppHandle, st: &AppState, instance_id: &str, into: &Entry) -> Result<()> {
     let task = Task::new(app, Some(instance_id), "launch");
     let run = async {
         let store = crate::auth::load(st).await;
         let active = store.active.clone().context("NO_ACCOUNT")?;
         let account = crate::auth::ready_account(st, &active).await?;
         let mut inst = instances::get(st, instance_id).await?;
+        // checked before anything is downloaded
+        let extra = match into {
+            Entry::Menu => vec![],
+            Entry::Server(s) => crate::servers::join_args(&inst.mc_version, s)?,
+            Entry::World(w) => crate::servers::world_args(&inst.mc_version, w)?,
+        };
         let mut prepared = prepare(st, &mut inst, Some(&account), &task).await?;
-        if let Some(s) = server {
-            prepared.args.extend(crate::servers::join_args(&inst.mc_version, s)?);
-        }
+        prepared.args.extend(extra);
         task.stage("start");
         spawn_game(app.clone(), inst, prepared, &account).await
     };

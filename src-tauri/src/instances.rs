@@ -44,9 +44,17 @@ pub struct Instance {
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModpackRef {
+    /// "modrinth" (or empty, from before CurseForge packs) or "curseforge"
+    pub source: String,
+    /// Modrinth project id, or the CurseForge project id as text
     pub project_id: String,
+    /// Modrinth version id, or the CurseForge file id as text
     pub version_id: String,
     pub title: String,
+    /// the files the pack put in, as paths under the game folder, so an update
+    /// knows which ones it may take out (empty for packs installed before 3.0)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 fn file(st: &AppState, id: &str) -> PathBuf {
@@ -324,6 +332,8 @@ pub struct ContentMeta {
     pub sha1: String,
     /// where Modrinth serves this exact file, used for .mrpack export
     pub url: Option<String>,
+    /// the CurseForge project, for content installed from CurseForge
+    pub cf_id: Option<u64>,
 }
 
 #[derive(Serialize, Clone)]

@@ -15,12 +15,20 @@ export async function importPack(
 ): Promise<Instance> {
   if (path.toLowerCase().endsWith(".mrpack")) return api.importMrpack(path);
   const r = await api.cfImportPack(path);
-  if (r.missing.length) {
-    const names = r.missing.slice(0, 4).map((m) => m.name).join(", ");
-    const more = r.missing.length > 4 ? ` +${r.missing.length - 4}` : "";
-    toast("error", t("pack.missing", { n: r.missing.length, t: names + more }));
-  }
+  reportMissing(r.missing, toast, t);
   return r.instance;
+}
+
+/** Names the files an install could not get, in a toast. */
+export function reportMissing(
+  missing: { name: string }[],
+  toast: (kind: "ok" | "error", text: string) => void,
+  t: (k: Key, vars?: Record<string, string | number>) => string,
+) {
+  if (!missing.length) return;
+  const names = missing.slice(0, 4).map((m) => m.name).join(", ");
+  const more = missing.length > 4 ? ` +${missing.length - 4}` : "";
+  toast("error", t("pack.missing", { n: missing.length, t: names + more }));
 }
 
 /** Which of these dropped files are modpacks: every .mrpack, and the zips that are CurseForge packs. */

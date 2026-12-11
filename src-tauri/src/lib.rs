@@ -3,6 +3,9 @@ mod backups;
 mod crash;
 mod discord;
 mod importers;
+mod ping;
+mod discover;
+mod packupdate;
 mod jarmeta;
 mod servers;
 mod curseforge;
@@ -726,8 +729,19 @@ async fn delete_content(st: State<'_, AppState>, id: String, kind: String, file:
 // ---- running ----
 
 #[tauri::command]
-async fn launch_instance(app: AppHandle, id: String, server: Option<String>) -> R<()> {
-    launch::launch(app, id, server).await.map_err(err)
+async fn launch_instance(app: AppHandle, id: String, server: Option<String>, world: Option<String>) -> R<()> {
+    let into = match (server, world) {
+        (Some(s), _) => launch::Entry::Server(s),
+        (None, Some(w)) => launch::Entry::World(w),
+        (None, None) => launch::Entry::Menu,
+    };
+    launch::launch(app, id, into).await.map_err(err)
+}
+
+/// How a server is: online, players, message, delay.
+#[tauri::command]
+async fn server_status(address: String) -> ping::Status {
+    ping::status(&address).await
 }
 
 #[tauri::command]
@@ -836,7 +850,7 @@ async fn mr_search(
     sort: String,
     category: Option<String>,
 ) -> R<serde_json::Value> {
-    modrinth::search(&st, &query, &project_type, game_version.as_deref(), loader.as_deref(), offset, &sort, category.as_deref())
+    modrinth::search(&st, &query, &project_type, game_version.as_deref(), loader.as_deref(), offset, 20, &sort, category.as_deref())
         .await
         .map_err(err)
 }
@@ -1150,6 +1164,98 @@ async fn change_instance_version(
     Ok(inst)
 }
 
+/// Discover's results for mods, modpacks, resource packs and shaders, from
+/// Modrinth and CurseForge together.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn discover_search(
+    st: State<'_, AppState>,
+    query: String,
+    kind: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+    page: u32,
+    sort: String,
+    category: Option<String>,
+) -> R<discover::Page> {
+    discover::search(&st, &query, &kind, game_version.as_deref(), loader.as_deref(), page, &sort, category.as_deref())
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn cf_install(app: AppHandle, st: State<'_, AppState>, instance_id: String, mod_id: u64, title: String) -> R<curseforge::ContentInstall> {
+    let task = Task::new(&app, Some(&instance_id), &format!("content:{title}"));
+    match curseforge::install_content(&app, &st, &instance_id, mod_id, &task).await {
+        Ok(v) => {
+            task.finish();
+            Ok(v)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+async fn cf_install_modpack(app: AppHandle, st: State<'_, AppState>, mod_id: u64, title: String) -> R<curseforge::PackInstall> {
+    let task = Task::new(&app, None, &format!("modpack:{title}"));
+    match curseforge::install_modpack(&app, &st, mod_id, &task).await {
+        Ok(v) => {
+            task.finish();
+            spawn_install(app.clone(), v.instance.id.clone());
+            Ok(v)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+/// The newest version of the modpack an instance was made from.
+#[tauri::command]
+async fn modpack_latest(st: State<'_, AppState>, id: String) -> R<packupdate::Latest> {
+    packupdate::check(&st, &id).await.map_err(err)
+}
+
+/// Moves an instance on to its modpack's newest version.
+#[tauri::command]
+async fn update_modpack(app: AppHandle, st: State<'_, AppState>, id: String) -> R<packupdate::Updated> {
+    if st.running.lock().await.contains_key(&id) {
+        return Err("PACK_GAME_OPEN".into());
+    }
+    let task = Task::new(&app, Some(&id), "update");
+    match packupdate::update(&app, &st, &id, &task).await {
+        Ok(v) => {
+            task.finish();
+            // a new loader or version, or just new files: the launch profile follows
+            spawn_install(app.clone(), id.clone());
+            Ok(v)
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+async fn export_cf_pack(app: AppHandle, st: State<'_, AppState>, id: String, path: String) -> R<()> {
+    let task = Task::new(&app, Some(&id), "export");
+    match curseforge::export_pack(&st, &id, std::path::PathBuf::from(path), &task).await {
+        Ok(()) => {
+            task.finish();
+            Ok(())
+        }
+        Err(e) => {
+            task.fail(&format!("{e:#}"));
+            Err(err(e))
+        }
+    }
+}
+
 #[tauri::command]
 async fn export_mrpack(app: AppHandle, st: State<'_, AppState>, id: String, path: String) -> R<()> {
     let task = Task::new(&app, Some(&id), "export");
@@ -1344,6 +1450,13 @@ pub fn run() {
             import_mrpack,
             packs_in,
             identify_content,
+            server_status,
+            discover_search,
+            cf_install,
+            cf_install_modpack,
+            modpack_latest,
+            update_modpack,
+            export_cf_pack,
             repair_instance,
             scan_launchers,
             scan_import_folder,

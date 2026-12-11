@@ -20,7 +20,8 @@ export interface Instance {
   height: number | null;
   group: string | null;
   iconUrl: string | null;
-  modpack: { projectId: string; versionId: string; title: string } | null;
+  /** the pack it was made from; source "curseforge", else Modrinth */
+  modpack: { source?: string; projectId: string; versionId: string; title: string } | null;
   /** a picture of the user's own, as a path on disk */
   icon: string | null;
   /** null follows the global setting */
@@ -30,6 +31,27 @@ export interface Instance {
   postExit: string | null;
   /** KEY=VALUE lines */
   env: string | null;
+}
+
+/** How a server answered: offline when it did not. */
+export interface ServerStatus {
+  online: boolean;
+  motd: string;
+  players: number | null;
+  maxPlayers: number | null;
+  version: string;
+  pingMs: number | null;
+  icon: string | null;
+}
+
+/** Whether a Minecraft version can open a world or server straight from the
+ *  launcher (quick play, 1.20 and later). Keep in step with servers.rs. */
+export function canQuickPlay(mc: string): boolean {
+  const [a, b] = mc.split(/[.\- ]/).map((p) => Number.parseInt(p, 10));
+  if (a === 1) return Number.isFinite(b) && b >= 20;
+  if (Number.isFinite(a) && /^\d+(\.|$)/.test(mc)) return true;
+  const year = Number.parseInt(mc.split("w")[0], 10);
+  return Number.isFinite(year) && year >= 23;
 }
 
 /** An instance another launcher has. */
@@ -123,6 +145,8 @@ export interface ContentItem {
     iconUrl: string | null;
     sha1: string;
     url: string | null;
+    /** the CurseForge project, for content from CurseForge */
+    cfId?: number | null;
   } | null;
 }
 
@@ -217,6 +241,27 @@ export interface Server {
   icon: string | null;
 }
 
+/** One of Discover's results, from Modrinth or CurseForge. */
+export interface DiscoverHit {
+  source: "modrinth" | "curseforge";
+  id: string;
+  title: string;
+  author: string;
+  description: string;
+  icon: string | null;
+  downloads: number;
+  updated: string;
+  url: string | null;
+  blocked: boolean;
+}
+
+/** A modpack's newest version, and whether the instance has it already. */
+export interface PackLatest {
+  versionId: string;
+  name: string;
+  current: boolean;
+}
+
 /** A CurseForge modpack made into an instance, and the files it could not get. */
 export interface PackInstall {
   instance: Instance;
@@ -296,7 +341,9 @@ export const api = {
   deleteContent: (id: string, kind: ContentKind, file: string) => invoke<void>("delete_content", { id, kind, file }),
 
   /** with `server`, the game joins it as soon as it is up */
-  launch: (id: string, server: string | null = null) => invoke<void>("launch_instance", { id, server }),
+  launch: (id: string, server: string | null = null, world: string | null = null) =>
+    invoke<void>("launch_instance", { id, server, world }),
+  serverStatus: (address: string) => invoke<ServerStatus>("server_status", { address }),
   servers: (id: string) => invoke<Server[]>("list_servers", { id }),
   addServer: (id: string, name: string, address: string) => invoke<void>("add_server", { id, name, address }),
   removeServer: (id: string, address: string) => invoke<void>("remove_server", { id, address }),
@@ -328,6 +375,22 @@ export const api = {
     sort: string;
     category?: string | null;
   }) => invoke<SearchResult>("mr_search", q),
+  discover: (q: {
+    query: string;
+    kind: string;
+    gameVersion: string | null;
+    loader: string | null;
+    page: number;
+    sort: string;
+    category: string | null;
+  }) => invoke<{ hits: DiscoverHit[]; pages: number }>("discover_search", q),
+  cfInstall: (instanceId: string, modId: number, title: string) =>
+    invoke<{ installed: string[]; missing: WorldInstall["missing"] }>("cf_install", { instanceId, modId, title }),
+  cfInstallModpack: (modId: number, title: string) => invoke<PackInstall>("cf_install_modpack", { modId, title }),
+  modpackLatest: (id: string) => invoke<PackLatest>("modpack_latest", { id }),
+  updateModpack: (id: string) =>
+    invoke<{ instance: Instance; missing: WorldInstall["missing"]; version: string }>("update_modpack", { id }),
+  exportCfPack: (id: string, path: string) => invoke<void>("export_cf_pack", { id, path }),
   categories: (projectType: string) => invoke<string[]>("mr_categories", { projectType }),
   install: (instanceId: string, projectId: string, projectType: string, title: string) =>
     invoke<string[]>("mr_install", { instanceId, projectId, projectType, title }),

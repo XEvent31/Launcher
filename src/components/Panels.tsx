@@ -1,5 +1,5 @@
 import {
-  Archive, ArchiveRestore, ArrowUpCircle, Braces, Copy, Download, FileDown, FolderOpen, Image, Layers, Package, Palette, Plus, Puzzle, RefreshCw, Search, Sun,
+  Archive, ArchiveRestore, ArrowUpCircle, Braces, Copy, Download, FileDown, FolderOpen, Image, Layers, Package, Palette, Play, Plus, Puzzle, RefreshCw, Search, Sun,
   Trash2, Wrench,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -7,7 +7,8 @@ import { listen } from "@tauri-apps/api/event";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { open as openDialog, save } from "@tauri-apps/plugin-dialog";
-import { api, type Backup, type ContentItem, type ContentKind, type Instance, type InstanceFolder, type LogLine, type Update, type World } from "../lib/api";
+import { api, canQuickPlay, type Backup, type ContentItem, type ContentKind, type Instance, type InstanceFolder, type LogLine, type PackLatest, type Update, type World } from "../lib/api";
+import { reportMissing } from "../lib/packs";
 import { useApp } from "../lib/app";
 import { formatBytes, formatRelative, useT } from "../lib/i18n";
 import { NewInstance } from "./NewInstance";
@@ -212,7 +213,10 @@ export async function openInstanceFolder(id: string, sub: InstanceFolder) {
 }
 
 export function WorldsTab({ inst }: { inst: Instance }) {
-  const { fail, running, go, contentRev, toast } = useApp();
+  const { fail, running, go, contentRev, toast, play, tasks } = useApp();
+  // 1.20 and later open a world straight from here
+  const quick = canQuickPlay(inst.mcVersion);
+  const busy = tasks.some((x) => x.instance === inst.id && x.state === "running");
   const t = useT();
   const [view, setView] = useState<"worlds" | "backups">("worlds");
   const [worlds, setWorlds] = useState<World[] | null>(null);
@@ -350,6 +354,13 @@ export function WorldsTab({ inst }: { inst: Instance }) {
             </span>
           </div>
           <div className="row-side">
+            {quick && (
+              <button className="btn sm primary" disabled={isRunning || busy} title={t("world.playHint")}
+                onClick={() => play(inst.id, null, w.folder)}>
+                <Play size={14} strokeWidth={1.5} />
+                {t("play")}
+              </button>
+            )}
             <button className="btn ghost icon sm" aria-label={t("backup.make")} title={isRunning ? t("err.GAME_OPEN") : t("backup.make")}
               disabled={working || isRunning}
               onClick={() => job(() => api.backupWorld(inst.id, w.folder), t("backup.made", { w: w.name }))}>
@@ -479,7 +490,8 @@ export function LogView({ id }: { id: string }) {
 }
 
 export function SettingsTab({ inst }: { inst: Instance }) {
-  const { settings, refreshInstances, fail, go, toast, select, instances, running } = useApp();
+  const { settings, refreshInstances, fail, go, toast, select, instances, running, tasks, bumpContent } = useApp();
+  const busy = tasks.some((x) => x.instance === inst.id && x.state === "running");
   const groups = useMemo(
     () => [...new Set(instances.map((i) => i.group?.trim()).filter(Boolean) as string[])].sort(),
     [instances],
@@ -489,6 +501,10 @@ export function SettingsTab({ inst }: { inst: Instance }) {
   const [armed, setArmed] = useState(false);
   const [editing, setEditing] = useState(false);
   const [working, setWorking] = useState(false);
+  // the modpack's newest version, once asked for
+  const [latest, setLatest] = useState<PackLatest | null>(null);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => setLatest(null), [inst.id, inst.modpack?.versionId]);
   useEffect(() => setDraft(inst), [inst]);
   const set = <K extends keyof Instance>(k: K, v: Instance[K]) => setDraft((d) => ({ ...d, [k]: v }));
   const memory = draft.memoryMb ?? settings.memoryMb;
@@ -550,15 +566,42 @@ export function SettingsTab({ inst }: { inst: Instance }) {
     }
   };
 
-  const exportPack = async () => {
+  const checkPack = async () => {
+    setChecking(true);
+    try {
+      setLatest(await api.modpackLatest(inst.id));
+    } catch (e) {
+      fail(e);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const updatePack = async () => {
+    setWorking(true);
+    try {
+      const r = await api.updateModpack(inst.id);
+      await refreshInstances();
+      bumpContent();
+      toast("ok", t("modpack.updated", { v: r.version }));
+      reportMissing(r.missing, toast, t);
+    } catch (e) {
+      fail(e);
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const exportPack = async (as: "mrpack" | "curseforge") => {
+    const cf = as === "curseforge";
     const path = await save({
-      defaultPath: `${inst.name.replace(/[\\/:*?"<>|]/g, "")}.mrpack`,
-      filters: [{ name: "Modrinth", extensions: ["mrpack"] }],
+      defaultPath: `${inst.name.replace(/[\\/:*?"<>|]/g, "")}.${cf ? "zip" : "mrpack"}`,
+      filters: [cf ? { name: "CurseForge", extensions: ["zip"] } : { name: "Modrinth", extensions: ["mrpack"] }],
     });
     if (!path) return;
     setWorking(true);
     try {
-      await api.exportMrpack(inst.id, path);
+      await (cf ? api.exportCfPack(inst.id, path) : api.exportMrpack(inst.id, path));
       toast("ok", t("instance.exported"));
     } catch (e) {
       fail(e);
@@ -692,6 +735,29 @@ export function SettingsTab({ inst }: { inst: Instance }) {
         <button className="btn primary" disabled={!dirty} onClick={saveDraft}>{t("save")}</button>
       </div>
 
+      {inst.modpack?.projectId && (
+        <>
+          <span className="field-label">{t("modpack.title")}</span>
+          <div className="control">
+            <div className="row">
+              {latest && !latest.current ? (
+                <button className="btn primary" disabled={working || busy || running.has(inst.id)} onClick={updatePack}>
+                  <ArrowUpCircle size={16} strokeWidth={1.5} />
+                  {t("modpack.updateTo", { v: latest.name })}
+                </button>
+              ) : (
+                <button className="btn" disabled={checking || working} onClick={checkPack}>
+                  <RefreshCw size={16} strokeWidth={1.5} />
+                  {t("modpack.check")}
+                </button>
+              )}
+              {latest?.current && <span className="secondary" style={{ fontSize: 13 }}>{t("modpack.current", { v: latest.name })}</span>}
+            </div>
+            <span className="hint">{t("modpack.hint", { t: inst.modpack.title })}</span>
+          </div>
+        </>
+      )}
+
       <span className="field-label">{t("instance.manage")}</span>
       <div className="control">
         <div className="row">
@@ -699,9 +765,13 @@ export function SettingsTab({ inst }: { inst: Instance }) {
             <Copy size={16} strokeWidth={1.5} />
             {t("instance.duplicate")}
           </button>
-          <button className="btn" disabled={working} onClick={exportPack}>
+          <button className="btn" disabled={working} onClick={() => exportPack("mrpack")}>
             <FileDown size={16} strokeWidth={1.5} />
             {t("instance.export")}
+          </button>
+          <button className="btn" disabled={working} onClick={() => exportPack("curseforge")}>
+            <FileDown size={16} strokeWidth={1.5} />
+            {t("instance.exportCf")}
           </button>
           <button className="btn" disabled={working || running.has(inst.id)} onClick={repair}>
             <Wrench size={16} strokeWidth={1.5} />

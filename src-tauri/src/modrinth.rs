@@ -10,9 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-const API: &str = "https://api.modrinth.com/v2";
+pub const API: &str = "https://api.modrinth.com/v2";
 
-fn enc(v: &Value) -> String {
+pub fn enc(v: &Value) -> String {
     urlencoding::encode(&v.to_string()).into_owned()
 }
 
@@ -88,6 +88,7 @@ pub async fn project_page(st: &AppState, id: &str) -> Result<crate::page::Projec
     })
 }
 
+#[expect(clippy::too_many_arguments, reason = "one argument a search filter")]
 pub async fn search(
     st: &AppState,
     query: &str,
@@ -95,6 +96,7 @@ pub async fn search(
     game_version: Option<&str>,
     loader: Option<&str>,
     offset: u32,
+    limit: u32,
     sort: &str,
     category: Option<&str>,
 ) -> Result<Value> {
@@ -115,7 +117,7 @@ pub async fn search(
         }
     }
     let url = format!(
-        "{API}/search?query={}&facets={}&offset={offset}&limit=20&index={}",
+        "{API}/search?query={}&facets={}&offset={offset}&limit={limit}&index={}",
         urlencoding::encode(query),
         enc(&Value::Array(facets)),
         if sort.is_empty() { "relevance" } else { sort }
@@ -165,14 +167,14 @@ async fn versions_for(st: &AppState, project_id: &str, inst: &Instance, project_
     net::get_json(&st.http, &url).await
 }
 
-fn pick(versions: &[Value]) -> Option<&Value> {
+pub(crate) fn pick(versions: &[Value]) -> Option<&Value> {
     versions
         .iter()
         .find(|v| v["version_type"] == "release")
         .or_else(|| versions.first())
 }
 
-fn primary_file(v: &Value) -> Option<&Value> {
+pub(crate) fn primary_file(v: &Value) -> Option<&Value> {
     let files = v["files"].as_array()?;
     files.iter().find(|f| f["primary"] == true).or_else(|| files.first())
 }
@@ -241,6 +243,7 @@ async fn put_version(
             icon_url: proj["icon_url"].as_str().map(str::to_string),
             sha1: sha1.unwrap_or_default(),
             url: Some(url),
+            cf_id: None,
         },
     );
     Ok(title)
@@ -432,6 +435,7 @@ pub async fn identify(st: &AppState, instance_id: &str, kind: &str) -> Result<()
                     project_id: pid,
                     sha1: hash,
                     url,
+                    cf_id: None,
                 }
             }
             None => {
@@ -678,6 +682,29 @@ pub async fn install_mrpack(
     task: &Task,
 ) -> Result<Instance> {
     task.stage("modpack:read");
+    let read = read_mrpack(pack)?;
+    let name = name_override.unwrap_or_else(|| read.index.name.clone());
+    let mut inst = instances::create(st, &name, &read.mc, &read.loader, read.loader_version.clone()).await?;
+    inst.modpack = modpack;
+    inst.icon_url = icon_url;
+    instances::save(st, &inst).await?;
+    let owned = apply_mrpack(st, pack, &read, &inst, false, task).await?;
+    if let Some(m) = inst.modpack.as_mut() {
+        m.files = crate::packupdate::content_only(owned);
+        instances::save(st, &inst).await?;
+    }
+    Ok(inst)
+}
+
+/// What a .mrpack asks for.
+pub(crate) struct MrPack {
+    index: PackIndex,
+    pub mc: String,
+    pub loader: String,
+    pub loader_version: Option<String>,
+}
+
+pub(crate) fn read_mrpack(pack: &Path) -> Result<MrPack> {
     let index: PackIndex = {
         let mut zip = zip::ZipArchive::new(std::fs::File::open(pack)?)?;
         let mut s = String::new();
@@ -696,52 +723,103 @@ pub async fn install_mrpack(
     .iter()
     .find_map(|(k, l)| index.dependencies.get(*k).map(|v| (l.to_string(), Some(v.clone()))))
     .unwrap_or(("vanilla".into(), None));
+    Ok(MrPack { index, mc, loader, loader_version })
+}
 
-    let name = name_override.unwrap_or_else(|| index.name.clone());
-    let mut inst = instances::create(st, &name, &mc, &loader, loader_version).await?;
-    inst.modpack = modpack;
-    inst.icon_url = icon_url;
-    instances::save(st, &inst).await?;
+const MR_OVERRIDES: [&str; 2] = ["overrides/", "client-overrides/"];
+
+fn client_side(f: &PackFile) -> bool {
+    !f.env.as_ref().and_then(|e| e.get("client")).is_some_and(|s| s == "unsupported")
+}
+
+/// Puts a pack's files into an instance. With `update`, the player's own
+/// settings, servers and worlds are left as they are. Gives back every file
+/// the pack owns, as a path under the game folder.
+pub(crate) async fn apply_mrpack(st: &AppState, pack: &Path, read: &MrPack, inst: &Instance, update: bool, task: &Task) -> Result<std::collections::BTreeSet<String>> {
     let game = st.paths.game_dir(&inst.id);
-
     task.stage("modpack:files");
     let mut dls = Vec::new();
-    for f in &index.files {
-        if f.env.as_ref().and_then(|e| e.get("client")).map(|s| s == "unsupported").unwrap_or(false) {
-            continue;
-        }
+    let mut owned = std::collections::BTreeSet::new();
+    for f in read.index.files.iter().filter(|f| client_side(f)) {
         let url = f.downloads.first().cloned().ok_or_else(|| anyhow!("no download for {}", f.path))?;
-        dls.push(Dl { url, path: safe_join(&game, &f.path)?, sha1: f.hashes.get("sha1").cloned(), size: f.file_size });
+        let mut path = safe_join(&game, &f.path)?;
+        // a mod the player turned off stays off
+        let off = PathBuf::from(format!("{}.disabled", path.display()));
+        if update && off.exists() {
+            path = off;
+        }
+        owned.insert(f.path.clone());
+        dls.push(Dl { url, path, sha1: f.hashes.get("sha1").cloned(), size: f.file_size });
     }
     let conc = st.settings.read().await.concurrency;
     net::fetch_all(&st.http, dls, conc, |d, t| task.progress(d, t)).await?;
 
     task.stage("modpack:overrides");
     let (pack, game2) = (pack.to_path_buf(), game.clone());
-    tokio::task::spawn_blocking(move || extract_overrides(&pack, &game2, &["overrides/", "client-overrides/"])).await??;
-    Ok(inst)
+    let put = tokio::task::spawn_blocking(move || extract_overrides(&pack, &game2, &MR_OVERRIDES, update)).await??;
+    owned.extend(put);
+    Ok(owned)
 }
 
-/// Unpacks the files under these folders of a modpack into the game folder.
-pub(crate) fn extract_overrides(pack: &Path, game: &Path, prefixes: &[&str]) -> Result<()> {
+/// Every file a .mrpack owns, as a path under the game folder, without unpacking it.
+pub(crate) fn mrpack_paths(pack: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let read = read_mrpack(pack)?;
+    let mut out: std::collections::BTreeSet<String> = read.index.files.iter().filter(|f| client_side(f)).map(|f| f.path.clone()).collect();
+    out.extend(override_paths(pack, &MR_OVERRIDES)?);
+    Ok(out)
+}
+
+/// A file the player makes their own, which an update leaves alone: the
+/// game's settings, the server list and the worlds.
+pub(crate) fn players_own(rel: &str) -> bool {
+    rel == "servers.dat"
+        || rel.starts_with("saves/")
+        || (!rel.contains('/') && rel.starts_with("options") && rel.ends_with(".txt"))
+}
+
+/// The files under these folders of a modpack, as paths under the game folder.
+pub(crate) fn override_paths(pack: &Path, prefixes: &[&str]) -> Result<Vec<String>> {
+    let zip = zip::ZipArchive::new(std::fs::File::open(pack)?)?;
+    let mut out = Vec::new();
+    for prefix in prefixes {
+        for name in zip.file_names() {
+            if let Some(rel) = name.strip_prefix(prefix) {
+                if !rel.is_empty() && !name.ends_with('/') {
+                    out.push(rel.to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Unpacks the files under these folders of a modpack into the game folder;
+/// on an update, not the player's own files. Gives back what it wrote.
+pub(crate) fn extract_overrides(pack: &Path, game: &Path, prefixes: &[&str], update: bool) -> Result<Vec<String>> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(pack)?)?;
+    let mut wrote = Vec::new();
     for prefix in prefixes {
         for i in 0..zip.len() {
             let mut e = zip.by_index(i)?;
             let name = e.name().to_string();
             let Some(rel) = name.strip_prefix(prefix) else { continue };
-            if rel.is_empty() || e.is_dir() {
+            if rel.is_empty() || e.is_dir() || (update && players_own(rel)) {
                 continue;
             }
-            let out = safe_join(game, rel)?;
+            let mut out = safe_join(game, rel)?;
+            let off = PathBuf::from(format!("{}.disabled", out.display()));
+            if update && off.exists() {
+                out = off;
+            }
             if let Some(p) = out.parent() {
                 std::fs::create_dir_all(p)?;
             }
             let mut f = std::fs::File::create(&out)?;
             std::io::copy(&mut e, &mut f)?;
+            wrote.push(rel.to_string());
         }
     }
-    Ok(())
+    Ok(wrote)
 }
 
 /// Downloads a modpack version from Modrinth and creates an instance from it.
@@ -772,9 +850,11 @@ pub async fn install_modpack(st: &AppState, project_id: &str, task: &Task) -> Re
         &path,
         Some(title.clone()),
         Some(ModpackRef {
+            source: "modrinth".into(),
             project_id: project_id.to_string(),
             version_id: version["id"].as_str().unwrap_or_default().to_string(),
             title,
+            files: Vec::new(),
         }),
         proj["icon_url"].as_str().map(str::to_string),
         task,

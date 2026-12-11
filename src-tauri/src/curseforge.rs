@@ -45,7 +45,7 @@ async fn key(st: &AppState) -> Result<String> {
     Ok(built)
 }
 
-async fn get(st: &AppState, path: &str) -> Result<Value> {
+pub(crate) async fn get(st: &AppState, path: &str) -> Result<Value> {
     let resp = st.http.get(format!("{API}{path}")).header("x-api-key", key(st).await?).send().await?;
     match resp.status().as_u16() {
         200..=299 => Ok(resp.json().await?),
@@ -186,7 +186,7 @@ pub async fn project_page(st: &AppState, mod_id: u64) -> Result<crate::page::Pro
 
 // ---- files ----
 
-async fn files(st: &AppState, mod_id: u64, game_version: Option<&str>, loader: Option<u32>) -> Result<Vec<Value>> {
+pub(crate) async fn files(st: &AppState, mod_id: u64, game_version: Option<&str>, loader: Option<u32>) -> Result<Vec<Value>> {
     let mut url = format!("/mods/{mod_id}/files?pageSize=50");
     if let Some(v) = game_version {
         url.push_str(&format!("&gameVersion={}", urlencoding::encode(v)));
@@ -203,7 +203,7 @@ async fn files(st: &AppState, mod_id: u64, game_version: Option<&str>, loader: O
 }
 
 /// The newest release, else the newest file of any kind.
-fn pick(files: &[Value]) -> Option<&Value> {
+pub(crate) fn pick(files: &[Value]) -> Option<&Value> {
     files.iter().find(|f| f["releaseType"] == 1).or_else(|| files.first())
 }
 
@@ -874,27 +874,67 @@ fn pack_loader(id: &str, mc: &str) -> Option<(String, String)> {
 #[derive(Serialize)]
 pub struct PackInstall {
     pub instance: Instance,
-    missing: Vec<Missing>,
+    pub missing: Vec<Missing>,
 }
 
 /// Makes an instance from a CurseForge modpack zip. Files whose authors keep
 /// them off other apps are asked for on CurseForge's site, all at once, before
 /// anything is made; any the user goes on without are reported missing.
 pub async fn install_pack(app: &AppHandle, st: &AppState, pack: &Path, task: &Task) -> Result<PackInstall> {
-    task.stage("modpack:read");
-    let manifest: Value = {
-        let mut zip = zip::ZipArchive::new(std::fs::File::open(pack)?)?;
-        let mut s = String::new();
-        zip.by_name("manifest.json").context("not a CurseForge modpack")?.read_to_string(&mut s)?;
-        serde_json::from_str(&s)?
-    };
+    Ok(apply_pack(app, st, pack, None, task).await?.0)
+}
+
+/// The Minecraft version and loader a CurseForge pack's manifest asks for.
+fn manifest_target(manifest: &Value) -> Result<(String, String, Option<String>)> {
     let mc = manifest["minecraft"]["version"].as_str().context("modpack without Minecraft version")?.to_string();
     let loaders = manifest["minecraft"]["modLoaders"].as_array().cloned().unwrap_or_default();
     let primary = loaders.iter().find(|l| l["primary"] == true).or_else(|| loaders.first());
-    let (loader, loader_version) = match primary.and_then(|l| l["id"].as_str()).and_then(|id| pack_loader(id, &mc)) {
-        Some((l, v)) => (l, Some(v)),
-        None => ("vanilla".to_string(), None),
-    };
+    Ok(match primary.and_then(|l| l["id"].as_str()).and_then(|id| pack_loader(id, &mc)) {
+        Some((l, v)) => (mc, l, Some(v)),
+        None => (mc, "vanilla".to_string(), None),
+    })
+}
+
+fn read_manifest(pack: &Path) -> Result<Value> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(pack)?)?;
+    let mut s = String::new();
+    zip.by_name("manifest.json").context("not a CurseForge modpack")?.read_to_string(&mut s)?;
+    Ok(serde_json::from_str(&s)?)
+}
+
+fn overrides_prefix(manifest: &Value) -> String {
+    format!("{}/", manifest["overrides"].as_str().unwrap_or("overrides").trim_matches('/'))
+}
+
+/// Every file a CurseForge pack owns, as a path under the game folder. Its
+/// files' folders depend on their projects, so each name is given under every
+/// content folder.
+pub async fn pack_paths(st: &AppState, pack: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let manifest = read_manifest(pack)?;
+    let ids: Vec<u64> = manifest["files"].as_array().into_iter().flatten().filter_map(|f| f["fileID"].as_u64()).collect();
+    let mut out = std::collections::BTreeSet::new();
+    if !ids.is_empty() {
+        let files = post(st, "/mods/files", json!({ "fileIds": ids })).await?["data"].as_array().cloned().unwrap_or_default();
+        for f in &files {
+            if let Ok(name) = file_name(f) {
+                for dir in ["mods", "resourcepacks", "shaderpacks"] {
+                    out.insert(format!("{dir}/{name}"));
+                }
+            }
+        }
+    }
+    out.extend(crate::modrinth::override_paths(pack, &[overrides_prefix(&manifest).as_str()])?);
+    Ok(out)
+}
+
+/// Puts a CurseForge pack into a new instance, or into `into` as an update
+/// (its version and loader follow the pack; the player's own settings,
+/// servers and worlds stay). Gives back the files the pack owns too.
+pub async fn apply_pack(app: &AppHandle, st: &AppState, pack: &Path, into: Option<&Instance>, task: &Task) -> Result<(PackInstall, std::collections::BTreeSet<String>)> {
+    let update = into.is_some();
+    task.stage("modpack:read");
+    let manifest = read_manifest(pack)?;
+    let (mc, loader, loader_version) = manifest_target(&manifest)?;
     let name = manifest["name"].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("Modpack").to_string();
 
     // every file and its project, two requests for the whole pack
@@ -954,8 +994,14 @@ pub async fn install_pack(app: &AppHandle, st: &AppState, pack: &Path, task: &Ta
         manual::obtain(app, &name, wants, &cache.join("manual")).await?
     };
 
-    // only now, with the files in hand, make the instance
-    let inst = instances::create(st, &name, &mc, &loader, loader_version).await?;
+    // only now, with the files in hand, make the instance or move it on
+    let inst = match into {
+        None => instances::create(st, &name, &mc, &loader, loader_version).await?,
+        Some(i) if i.mc_version != mc || i.loader != loader || i.loader_version != loader_version => {
+            instances::change_version(st, &i.id, &mc, &loader, loader_version).await?
+        }
+        Some(i) => i.clone(),
+    };
     let game = st.paths.game_dir(&inst.id);
     let dir_of = |class: i64| match class {
         CLASS_RESOURCE_PACKS => "resourcepacks",
@@ -966,8 +1012,15 @@ pub async fn install_pack(app: &AppHandle, st: &AppState, pack: &Path, task: &Ta
 
     task.stage("modpack:files");
     let mut dls = Vec::new();
+    let mut owned = std::collections::BTreeSet::new();
     for n in &needs {
-        let dest = game.join(dir_of(n.class)).join(&n.file_name);
+        owned.insert(format!("{}/{}", dir_of(n.class), n.file_name));
+        let mut dest = game.join(dir_of(n.class)).join(&n.file_name);
+        // a mod the player turned off stays off
+        let off = game.join(dir_of(n.class)).join(format!("{}.disabled", n.file_name));
+        if update && off.exists() {
+            dest = off;
+        }
         let fid = n.file["id"].as_u64().unwrap_or(0);
         if let Some(p) = by_hand.get(&fid) {
             if put(p, &dest).await.is_err() {
@@ -983,10 +1036,11 @@ pub async fn install_pack(app: &AppHandle, st: &AppState, pack: &Path, task: &Ta
     net::fetch_all(&st.http, dls, conc, |d, t| task.progress(d, t)).await?;
 
     task.stage("modpack:overrides");
-    let prefix = format!("{}/", manifest["overrides"].as_str().unwrap_or("overrides").trim_matches('/'));
+    let prefix = overrides_prefix(&manifest);
     let (pack, game2) = (pack.to_path_buf(), game.clone());
-    tokio::task::spawn_blocking(move || crate::modrinth::extract_overrides(&pack, &game2, &[prefix.as_str()])).await??;
-    Ok(PackInstall { instance: inst, missing })
+    let put = tokio::task::spawn_blocking(move || crate::modrinth::extract_overrides(&pack, &game2, &[prefix.as_str()], update)).await??;
+    owned.extend(put);
+    Ok((PackInstall { instance: inst, missing }, owned))
 }
 
 #[cfg(test)]
@@ -1000,5 +1054,427 @@ mod pack_tests {
         assert_eq!(pack_loader("neoforge-1.20.1-47.1.106", "1.20.1"), Some(("neoforge".into(), "47.1.106".into())));
         assert_eq!(pack_loader("neoforge-21.1.77", "1.21.1"), Some(("neoforge".into(), "21.1.77".into())));
         assert_eq!(pack_loader("liteloader-1", "1.12"), None);
+    }
+}
+
+// ---- Discover: search, content and modpacks ----
+
+const CLASS_MODPACKS: i64 = 4471;
+
+/// The CurseForge class of a Discover kind; datapacks and worlds have their own ways.
+pub fn class_of(kind: &str) -> Option<i64> {
+    Some(match kind {
+        "mod" => CLASS_MODS,
+        "modpack" => CLASS_MODPACKS,
+        "resourcepack" => CLASS_RESOURCE_PACKS,
+        "shader" => CLASS_SHADERS,
+        _ => return None,
+    })
+}
+
+/// One project in CurseForge's search results.
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Hit {
+    pub id: String,
+    pub slug: String,
+    pub title: String,
+    pub author: String,
+    pub description: String,
+    pub icon: Option<String>,
+    pub downloads: u64,
+    pub updated: String,
+    pub created: String,
+    pub url: Option<String>,
+    /// the author does not allow downloads outside CurseForge
+    pub blocked: bool,
+}
+
+fn hit(m: &Value) -> Hit {
+    Hit {
+        id: m["id"].as_u64().unwrap_or(0).to_string(),
+        slug: m["slug"].as_str().unwrap_or("").to_string(),
+        title: m["name"].as_str().unwrap_or("").to_string(),
+        author: m["authors"][0]["name"].as_str().unwrap_or("").to_string(),
+        description: m["summary"].as_str().unwrap_or("").to_string(),
+        icon: m["logo"]["thumbnailUrl"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+        downloads: m["downloadCount"].as_f64().unwrap_or(0.0) as u64,
+        updated: m["dateModified"].as_str().unwrap_or("").to_string(),
+        created: m["dateReleased"].as_str().or(m["dateCreated"].as_str()).unwrap_or("").to_string(),
+        url: m["links"]["websiteUrl"].as_str().map(str::to_string),
+        blocked: m["allowModDistribution"] == json!(false),
+    }
+}
+
+/// A name with only its letters and digits, lowercased: "Sodium Extra!" and
+/// "sodium-extra" both become "sodiumextra".
+pub fn norm(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// CurseForge's category for one of Modrinth's category names, matched by name
+/// ("worldgen" is "World Gen", "library" is in "API and Library").
+async fn category_id(st: &AppState, class: i64, name: &str) -> Option<u64> {
+    let cache = st.paths.cache().join(format!("cf-categories-{class}.json"));
+    let fresh = std::fs::metadata(&cache)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(86400));
+    let list: Vec<Value> = match fresh.then(|| std::fs::read(&cache).ok()).flatten().and_then(|b| serde_json::from_slice(&b).ok()) {
+        Some(l) => l,
+        None => {
+            let l = get(st, &format!("/categories?gameId={MINECRAFT}&classId={class}")).await.ok()?["data"].as_array().cloned()?;
+            let _ = crate::util::write_json(&cache, &l).await;
+            l
+        }
+    };
+    let want = norm(name);
+    let named = |c: &&Value| norm(c["name"].as_str().unwrap_or(""));
+    list.iter()
+        .find(|c| named(c) == want)
+        .or_else(|| list.iter().find(|c| named(c).contains(&want)))
+        .and_then(|c| c["id"].as_u64())
+}
+
+/// Searches one kind of project. CurseForge serves at most the first 10 000.
+#[allow(clippy::too_many_arguments)]
+pub async fn search(
+    st: &AppState,
+    query: &str,
+    kind: &str,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+    category: Option<&str>,
+    offset: u32,
+    size: u32,
+    sort: &str,
+) -> Result<(Vec<Hit>, u64)> {
+    let Some(class) = class_of(kind) else { return Ok((vec![], 0)) };
+    if offset + size > 10_000 {
+        return Ok((vec![], 10_000));
+    }
+    // CurseForge's sort fields: 2 popularity, 3 last updated, 6 downloads, 11 release date
+    let field = match sort {
+        "downloads" => 6,
+        "newest" => 11,
+        "updated" => 3,
+        _ => 2,
+    };
+    let mut url = format!(
+        "/mods/search?gameId={MINECRAFT}&classId={class}&searchFilter={}&sortField={field}&sortOrder=desc&index={offset}&pageSize={size}",
+        urlencoding::encode(query)
+    );
+    if let Some(v) = game_version {
+        url.push_str(&format!("&gameVersion={}", urlencoding::encode(v)));
+    }
+    if kind == "mod" || kind == "modpack" {
+        if let Some(t) = loader.and_then(loader_type) {
+            url.push_str(&format!("&modLoaderType={t}"));
+        }
+    }
+    if let Some(c) = category.filter(|c| !c.is_empty()) {
+        // a category CurseForge does not have: nothing from it
+        let Some(id) = category_id(st, class, c).await else { return Ok((vec![], 0)) };
+        url.push_str(&format!("&categoryId={id}"));
+    }
+    let r = get(st, &url).await?;
+    let hits = r["data"].as_array().map(|l| l.iter().map(hit).collect()).unwrap_or_default();
+    Ok((hits, r["pagination"]["totalCount"].as_u64().unwrap_or(0).min(10_000)))
+}
+
+/// What a content install put in, and what it could not.
+#[derive(Serialize)]
+pub struct ContentInstall {
+    pub installed: Vec<String>,
+    missing: Vec<Missing>,
+}
+
+/// The newest file of a mod, resource pack or shader for an instance.
+async fn file_for(st: &AppState, inst: &Instance, mod_id: u64, class: i64) -> Result<Value> {
+    let mc = Some(inst.mc_version.as_str());
+    let list = if class == CLASS_MODS {
+        if inst.loader == "vanilla" {
+            bail!("NO_COMPATIBLE_VERSION");
+        }
+        let mut l = files(st, mod_id, mc, loader_type(&inst.loader)).await?;
+        // Quilt runs Fabric mods
+        if l.is_empty() && inst.loader == "quilt" {
+            l = files(st, mod_id, mc, Some(4)).await?;
+        }
+        l
+    } else {
+        let l = files(st, mod_id, mc, None).await?;
+        if l.is_empty() { files(st, mod_id, None, None).await? } else { l }
+    };
+    pick(&list).cloned().context("NO_COMPATIBLE_VERSION")
+}
+
+/// Installs a CurseForge mod, resource pack or shader into an instance, with
+/// the mods it requires. Files whose authors keep them off other apps are
+/// asked for on CurseForge's site first.
+pub async fn install_content(app: &AppHandle, st: &AppState, instance_id: &str, mod_id: u64, task: &Task) -> Result<ContentInstall> {
+    let inst = instances::get(st, instance_id).await?;
+    let project = get(st, &format!("/mods/{mod_id}")).await?["data"].take();
+    let title = project["name"].as_str().unwrap_or("?").to_string();
+    let class = project["classId"].as_i64().unwrap_or(0);
+    let sub = match class {
+        CLASS_MODS => "mods",
+        CLASS_RESOURCE_PACKS => "resourcepacks",
+        CLASS_SHADERS => "shaderpacks",
+        _ => bail!("unsupported CurseForge project"),
+    };
+    task.stage("resolve");
+    let file = file_for(st, &inst, mod_id, class).await?;
+    let fname = file_name(&file)?;
+    let game = st.paths.game_dir(&inst.id);
+    let (needs, mut missing) = resolve_needs(st, &inst.mc_version, &inst.loader, &file, Some(&game), task).await;
+    // a datapack a mod needs has no world to go into here
+    let (needs, other): (Vec<Need>, Vec<Need>) = needs.into_iter().partition(|n| n.class == CLASS_MODS || n.class == CLASS_RESOURCE_PACKS);
+    missing.extend(other.into_iter().map(|n| Missing { name: n.name, url: n.page, reason: "unsupported".into() }));
+
+    let page = project["links"]["websiteUrl"].as_str();
+    let mut wants = Vec::new();
+    if file["downloadUrl"].as_str().is_none() {
+        wants.push(want(&title, page, &file, true)?);
+    }
+    for n in needs.iter().filter(|n| n.file["downloadUrl"].as_str().is_none()) {
+        wants.push(want(&n.name, n.page.as_deref(), &n.file, false)?);
+    }
+    let cache = st.paths.cache().join("curseforge");
+    let by_hand = if wants.is_empty() {
+        HashMap::new()
+    } else {
+        task.stage("manual");
+        manual::obtain(app, &title, wants, &cache.join("manual")).await?
+    };
+
+    let dest = game.join(sub).join(&fname);
+    match by_hand.get(&file["id"].as_u64().unwrap_or(0)) {
+        Some(p) => put(p, &dest).await?,
+        None => obtain(st, task, &file, &dest).await?,
+    }
+    // remembered like Modrinth content: its name, version and project
+    let mut index = instances::load_index(st, &inst.id).await;
+    index.insert(
+        instances::index_key(sub, &fname),
+        instances::ContentMeta {
+            title: title.clone(),
+            version_number: file["displayName"].as_str().unwrap_or("").to_string(),
+            icon_url: project["logo"]["thumbnailUrl"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+            sha1: sha1_of(&file).unwrap_or_default(),
+            cf_id: Some(mod_id),
+            ..Default::default()
+        },
+    );
+    instances::save_index(st, &inst.id, &index).await?;
+
+    let (mut installed, more) = place_needs(st, &inst, needs, &by_hand, &game.join("saves"), task).await;
+    missing.extend(more);
+    installed.insert(0, title);
+    Ok(ContentInstall { installed, missing })
+}
+
+/// A CurseForge file in hand: downloaded, or asked for on the site when its
+/// author keeps it off other apps.
+pub(crate) async fn fetch_file(app: &AppHandle, st: &AppState, title: &str, page: Option<&str>, file: &Value, task: &Task) -> Result<PathBuf> {
+    let cache = st.paths.cache().join("curseforge");
+    let fid = file["id"].as_u64().context("file id")?;
+    if file["downloadUrl"].as_str().is_none() {
+        task.stage("manual");
+        let got = manual::obtain(app, title, vec![want(title, page, file, true)?], &cache.join("manual")).await?;
+        return got.get(&fid).cloned().context("CF_BLOCKED");
+    }
+    let path = cache.join(format!("pack-{fid}.zip"));
+    obtain(st, task, file, &path).await?;
+    Ok(path)
+}
+
+/// Makes an instance from a CurseForge modpack, its newest file.
+pub async fn install_modpack(app: &AppHandle, st: &AppState, mod_id: u64, task: &Task) -> Result<PackInstall> {
+    task.stage("modpack:fetch");
+    let project = get(st, &format!("/mods/{mod_id}")).await?["data"].take();
+    let title = project["name"].as_str().unwrap_or("Modpack").to_string();
+    let list = files(st, mod_id, None, None).await?;
+    let file = pick(&list).context("modpack has no files")?.clone();
+    let zip = fetch_file(app, st, &title, project["links"]["websiteUrl"].as_str(), &file, task).await?;
+    let made = apply_pack(app, st, &zip, None, task).await;
+    let _ = tokio::fs::remove_file(&zip).await;
+    let (mut made, owned) = made?;
+    let files = crate::packupdate::content_only(owned);
+    made.instance.modpack = Some(instances::ModpackRef {
+        source: "curseforge".into(),
+        project_id: mod_id.to_string(),
+        version_id: file["id"].as_u64().unwrap_or(0).to_string(),
+        title,
+        files,
+    });
+    made.instance.icon_url = project["logo"]["thumbnailUrl"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    instances::save(st, &made.instance).await?;
+    Ok(made)
+}
+
+// ---- export as a CurseForge modpack ----
+
+/// MurmurHash2, 32-bit.
+fn murmur2(data: &[u8], seed: u32) -> u32 {
+    const M: u32 = 0x5bd1_e995;
+    let mut h = seed ^ data.len() as u32;
+    let (chunks, rest) = data.as_chunks::<4>();
+    for c in chunks {
+        let mut k = u32::from_le_bytes(*c);
+        k = k.wrapping_mul(M);
+        k ^= k >> 24;
+        k = k.wrapping_mul(M);
+        h = h.wrapping_mul(M) ^ k;
+    }
+    if !rest.is_empty() {
+        for (i, b) in rest.iter().enumerate().rev() {
+            h ^= (*b as u32) << (8 * i);
+        }
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^ (h >> 15)
+}
+
+/// CurseForge's fingerprint of a file: MurmurHash2 with seed 1 over its bytes
+/// without tabs, line breaks and spaces.
+pub fn fingerprint(data: &[u8]) -> u32 {
+    let kept: Vec<u8> = data.iter().copied().filter(|b| !matches!(b, 9 | 10 | 13 | 32)).collect();
+    murmur2(&kept, 1)
+}
+
+/// The loader as a CurseForge manifest names it ("forge-47.2.0").
+fn manifest_loader(loader: &str, version: &str) -> Option<String> {
+    matches!(loader, "forge" | "neoforge" | "fabric" | "quilt").then(|| format!("{loader}-{version}"))
+}
+
+/// Writes the instance as a CurseForge modpack: files CurseForge knows by
+/// fingerprint become entries in manifest.json, everything else goes in as
+/// overrides.
+pub async fn export_pack(st: &AppState, instance_id: &str, out: PathBuf, task: &Task) -> Result<()> {
+    let inst = instances::get(st, instance_id).await?;
+    let game = st.paths.game_dir(instance_id);
+    task.stage("export");
+    // every enabled file in the content folders, with its fingerprint
+    let g = game.clone();
+    let found: Vec<(String, u32)> = tokio::task::spawn_blocking(move || -> Result<Vec<(String, u32)>> {
+        let mut out = Vec::new();
+        for dir in ["mods", "resourcepacks", "shaderpacks"] {
+            let Ok(rd) = std::fs::read_dir(g.join(dir)) else { continue };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.ends_with(".disabled") || !e.path().is_file() {
+                    continue;
+                }
+                out.push((format!("{dir}/{name}"), fingerprint(&std::fs::read(e.path())?)));
+            }
+        }
+        Ok(out)
+    })
+    .await??;
+
+    let mut known: HashMap<u32, (u64, u64)> = HashMap::new();
+    for chunk in found.chunks(500) {
+        let prints: Vec<u32> = chunk.iter().map(|(_, f)| *f).collect();
+        let r = post(st, &format!("/fingerprints/{MINECRAFT}"), json!({ "fingerprints": prints })).await?;
+        for m in r["data"]["exactMatches"].as_array().into_iter().flatten() {
+            let file = &m["file"];
+            if let (Some(p), Some(f), Some(fp)) = (file["modId"].as_u64(), file["id"].as_u64(), file["fileFingerprint"].as_u64()) {
+                known.insert(fp as u32, (p, f));
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    let mut overrides: Vec<String> = Vec::new();
+    for (rel, fp) in found {
+        match known.get(&fp) {
+            Some((p, f)) => files.push(json!({ "projectID": p, "fileID": f, "required": true })),
+            None => overrides.push(rel),
+        }
+    }
+    let loaders: Vec<Value> = inst
+        .loader_version
+        .as_deref()
+        .and_then(|v| manifest_loader(&inst.loader, v))
+        .map(|id| json!({ "id": id, "primary": true }))
+        .into_iter()
+        .collect();
+    let manifest = json!({
+        "minecraft": { "version": inst.mc_version, "modLoaders": loaders },
+        "manifestType": "minecraftModpack",
+        "manifestVersion": 1,
+        "name": inst.name,
+        "version": "1.0.0",
+        "author": "",
+        "files": files,
+        "overrides": "overrides",
+    });
+
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        use std::io::Write;
+        for extra in ["config", "defaultconfigs", "kubejs", "scripts"] {
+            for f in instances::list_files(&game.join(extra))? {
+                overrides.push(format!("{extra}/{f}"));
+            }
+        }
+        if game.join("options.txt").exists() {
+            overrides.push("options.txt".into());
+        }
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&out)?);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("manifest.json", opts)?;
+        zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+        for rel in overrides {
+            zip.start_file(format!("overrides/{rel}"), opts)?;
+            let mut f = std::fs::File::open(game.join(&rel))?;
+            std::io::copy(&mut f, &mut zip)?;
+        }
+        zip.finish()?;
+        Ok(())
+    })
+    .await??;
+    Ok(())
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn murmur() {
+        // reference values from the C implementation
+        assert_eq!(murmur2(b"", 0), 0);
+        assert_eq!(murmur2(b"", 1), 0x5bd1_5e36);
+        assert_eq!(fingerprint(b" \t\r\n"), murmur2(b"", 1));
+        assert_eq!(fingerprint(b"a b"), murmur2(b"ab", 1));
+    }
+
+    /// Fingerprints a real file and compares with CurseForge; run by hand with --ignored.
+    #[tokio::test]
+    #[ignore]
+    async fn live_fingerprint() {
+        let key: Vec<u8> = EMBEDDED_KEY.iter().enumerate().map(|(i, b)| b ^ mask(i)).collect();
+        let key = String::from_utf8(key).unwrap();
+        let http = reqwest::Client::new();
+        // Mouse Tweaks: a few small files
+        let r: Value = http.get(format!("{API}/mods/60089/files?pageSize=3")).header("x-api-key", &key).send().await.unwrap().json().await.unwrap();
+        for f in r["data"].as_array().unwrap() {
+            let Some(url) = f["downloadUrl"].as_str() else { continue };
+            let bytes = http.get(url).send().await.unwrap().bytes().await.unwrap();
+            println!("{} {} {}", f["fileName"], f["fileFingerprint"], fingerprint(&bytes));
+            assert_eq!(f["fileFingerprint"].as_u64().unwrap() as u32, fingerprint(&bytes));
+        }
+    }
+
+    #[test]
+    fn loader_names() {
+        assert_eq!(manifest_loader("forge", "47.2.0").as_deref(), Some("forge-47.2.0"));
+        assert_eq!(manifest_loader("vanilla", "x"), None);
+        // what the importer reads back
+        assert_eq!(pack_loader("neoforge-21.1.77", "1.21.1"), Some(("neoforge".into(), "21.1.77".into())));
     }
 }
