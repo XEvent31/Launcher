@@ -6,6 +6,7 @@ mod importers;
 mod ping;
 mod discover;
 mod packupdate;
+mod cfupdate;
 mod jarmeta;
 mod servers;
 mod curseforge;
@@ -1273,13 +1274,31 @@ async fn export_mrpack(app: AppHandle, st: State<'_, AppState>, id: String, path
 
 #[tauri::command]
 async fn check_updates(st: State<'_, AppState>, id: String, kind: String) -> R<Vec<modrinth::Update>> {
-    modrinth::check_updates(&st, &id, &kind).await.map_err(err)
+    let mut list = modrinth::check_updates(&st, &id, &kind).await.map_err(err)?;
+    // CurseForge is the second source: when it cannot be reached (offline, no
+    // key), Modrinth's list still shows; the error shows only when CurseForge
+    // content is there and nothing else came back, rather than "up to date"
+    match cfupdate::check(&st, &id, &kind).await {
+        Ok(more) => list.extend(more),
+        Err(e) if list.is_empty() && cfupdate::tracks(&st, &id, &kind).await => return Err(err(e)),
+        Err(e) => eprintln!("curseforge update check: {e:#}"),
+    }
+    list.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    Ok(list)
 }
 
 #[tauri::command]
 async fn update_content(app: AppHandle, st: State<'_, AppState>, id: String, kind: String, files: Vec<String>) -> R<u32> {
+    // the running game holds its jars open: an old one could not be taken out
+    if st.running.lock().await.contains_key(&id) {
+        return Err("ALREADY_RUNNING".into());
+    }
     let task = Task::new(&app, Some(&id), "update");
-    match modrinth::update(&st, &id, &kind, files, &task).await {
+    let done = async {
+        let n = modrinth::update(&st, &id, &kind, files.clone(), &task).await?;
+        Ok::<u32, anyhow::Error>(n + cfupdate::update(&app, &st, &id, &kind, &files, &task).await?)
+    };
+    match done.await {
         Ok(n) => {
             task.finish();
             Ok(n)

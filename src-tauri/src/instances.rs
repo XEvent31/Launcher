@@ -98,6 +98,25 @@ pub async fn save(st: &AppState, inst: &Instance) -> Result<()> {
     write_json(&file(st, &inst.id), inst).await
 }
 
+/// Content of a modpack instance was updated to files under new names
+/// (index keys, old → new): the pack's list follows, so a pack update still
+/// takes them out instead of putting its own copy next to them.
+pub async fn rename_pack_files(st: &AppState, id: &str, renamed: &[(String, String)]) -> Result<()> {
+    let mut inst = get(st, id).await?;
+    let Some(mp) = inst.modpack.as_mut() else { return Ok(()) };
+    let mut changed = false;
+    for (from, to) in renamed.iter().filter(|(a, b)| a != b) {
+        for f in mp.files.iter_mut().filter(|f| *f == from) {
+            *f = to.clone();
+            changed = true;
+        }
+    }
+    if changed {
+        save(st, &inst).await?;
+    }
+    Ok(())
+}
+
 pub async fn create(
     st: &AppState,
     name: &str,
@@ -334,6 +353,10 @@ pub struct ContentMeta {
     pub url: Option<String>,
     /// the CurseForge project, for content installed from CurseForge
     pub cf_id: Option<u64>,
+    /// the CurseForge file this is, when CurseForge knows it (updates compare it)
+    pub cf_file: Option<u64>,
+    /// the file's CurseForge fingerprint, once it was looked up there
+    pub cf_print: Option<u32>,
 }
 
 #[derive(Serialize, Clone)]

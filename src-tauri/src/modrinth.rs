@@ -197,6 +197,14 @@ async fn put_version(
     }
     let dir_name = content_dir(ptype)?;
     let dir = game.join(dir_name);
+    // the new file first: a failed download leaves the old one in place
+    let sha1 = file["hashes"]["sha1"].as_str().map(str::to_string);
+    let url = file["url"].as_str().context("file url")?.to_string();
+    net::fetch(
+        &st.http,
+        &Dl { url: url.clone(), path: dir.join(&filename), sha1: sha1.clone(), size: file["size"].as_u64() },
+    )
+    .await?;
     let old: Vec<String> = index
         .iter()
         .filter(|(k, m)| m.project_id == pid && k.starts_with(&format!("{dir_name}/")))
@@ -208,19 +216,13 @@ async fn put_version(
         if dir.join(format!("{f}.disabled")).exists() {
             was_disabled = true;
         }
-        if f != filename {
+        // Windows names ignore case: "foo.jar" → "Foo.jar" was an overwrite
+        if !f.eq_ignore_ascii_case(&filename) {
             let _ = tokio::fs::remove_file(dir.join(f)).await;
             let _ = tokio::fs::remove_file(dir.join(format!("{f}.disabled"))).await;
         }
         index.remove(k);
     }
-    let sha1 = file["hashes"]["sha1"].as_str().map(str::to_string);
-    let url = file["url"].as_str().context("file url")?.to_string();
-    net::fetch(
-        &st.http,
-        &Dl { url: url.clone(), path: dir.join(&filename), sha1: sha1.clone(), size: file["size"].as_u64() },
-    )
-    .await?;
     if was_disabled {
         let _ = tokio::fs::rename(dir.join(&filename), dir.join(format!("{filename}.disabled"))).await;
     }
@@ -244,6 +246,7 @@ async fn put_version(
             sha1: sha1.unwrap_or_default(),
             url: Some(url),
             cf_id: None,
+            ..Default::default()
         },
     );
     Ok(title)
@@ -436,6 +439,7 @@ pub async fn identify(st: &AppState, instance_id: &str, kind: &str) -> Result<()
                     sha1: hash,
                     url,
                     cf_id: None,
+                    ..Default::default()
                 }
             }
             None => {
@@ -524,7 +528,7 @@ pub async fn update(st: &AppState, instance_id: &str, kind: &str, files: Vec<Str
     let mut index = instances::load_index(st, instance_id).await;
     let prefix = format!("{dir_name}/");
     let wanted: HashSet<String> = files.iter().map(|f| index_key(dir_name, f)).collect();
-    let targets: Vec<ContentMeta> = index
+    let targets: Vec<(String, ContentMeta)> = index
         .iter()
         .filter(|(k, m)| {
             k.starts_with(&prefix)
@@ -532,14 +536,19 @@ pub async fn update(st: &AppState, instance_id: &str, kind: &str, files: Vec<Str
                 && !m.sha1.is_empty()
                 && (wanted.is_empty() || wanted.contains(*k))
         })
-        .map(|(_, m)| m.clone())
+        .map(|(k, m)| (k.clone(), m.clone()))
         .collect();
-    let hashes: Vec<String> = targets.iter().map(|m| m.sha1.clone()).collect();
+    // nothing from Modrinth among them (CurseForge's go through cfupdate.rs)
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let hashes: Vec<String> = targets.iter().map(|(_, m)| m.sha1.clone()).collect();
     task.stage("resolve:updates");
     let latest = latest_by_hash(st, &inst, kind, &hashes).await?;
     let total = targets.len() as u64;
-    let mut n = 0;
-    for (i, meta) in targets.iter().enumerate() {
+    let mut renamed = Vec::new();
+    let mut failed = None;
+    for (i, (key, meta)) in targets.iter().enumerate() {
         let Some(v) = latest.get(&meta.sha1) else { continue };
         if v["id"].as_str() == Some(meta.version_id.as_str()) {
             continue;
@@ -547,11 +556,20 @@ pub async fn update(st: &AppState, instance_id: &str, kind: &str, files: Vec<Str
         let proj = json!({ "title": meta.title, "icon_url": meta.icon_url });
         task.stage(&format!("download:{}", meta.title));
         task.progress(i as u64, total);
-        put_version(st, &game, &mut index, v, kind, Some(&proj)).await?;
-        n += 1;
+        if let Err(e) = put_version(st, &game, &mut index, v, kind, Some(&proj)).await {
+            failed = Some(e);
+            break;
+        }
+        let new = primary_file(v).and_then(|f| f["filename"].as_str()).unwrap_or_default();
+        renamed.push((key.clone(), index_key(dir_name, new)));
     }
+    // what was replaced so far is remembered, also when one failed
     instances::save_index(st, instance_id, &index).await?;
-    Ok(n)
+    instances::rename_pack_files(st, instance_id, &renamed).await?;
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(renamed.len() as u32),
+    }
 }
 
 // ---- export ----

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 const API: &str = "https://api.curseforge.com/v1";
-const MINECRAFT: u32 = 432;
+pub(crate) const MINECRAFT: u32 = 432;
 const CLASS_MODS: i64 = 6;
 const CLASS_RESOURCE_PACKS: i64 = 12;
 const CLASS_WORLDS: i64 = 17;
@@ -54,7 +54,7 @@ pub(crate) async fn get(st: &AppState, path: &str) -> Result<Value> {
     }
 }
 
-fn loader_type(loader: &str) -> Option<u32> {
+pub(crate) fn loader_type(loader: &str) -> Option<u32> {
     Some(match loader {
         "forge" => 1,
         "fabric" => 4,
@@ -207,11 +207,11 @@ pub(crate) fn pick(files: &[Value]) -> Option<&Value> {
     files.iter().find(|f| f["releaseType"] == 1).or_else(|| files.first())
 }
 
-fn sha1_of(file: &Value) -> Option<String> {
+pub(crate) fn sha1_of(file: &Value) -> Option<String> {
     file["hashes"].as_array()?.iter().find(|h| h["algo"] == 1)?["value"].as_str().map(str::to_string)
 }
 
-fn file_name(file: &Value) -> Result<String> {
+pub(crate) fn file_name(file: &Value) -> Result<String> {
     let name = file["fileName"].as_str().context("file name")?.to_string();
     if !crate::util::plain_name(&name) {
         bail!("invalid file name from CurseForge");
@@ -479,7 +479,7 @@ pub async fn install_world(app: &AppHandle, st: &AppState, instance_id: &str, mo
 }
 
 /// A file for the user to download on CurseForge's site.
-fn want(name: &str, page: Option<&str>, file: &Value, required: bool) -> Result<manual::Want> {
+pub(crate) fn want(name: &str, page: Option<&str>, file: &Value, required: bool) -> Result<manual::Want> {
     let file_id = file["id"].as_u64().context("file id")?;
     Ok(manual::Want {
         file_id,
@@ -697,7 +697,7 @@ async fn place_needs(
 }
 
 /// Moves a file into place, copying when it is on another drive.
-async fn put(from: &Path, to: &Path) -> Result<()> {
+pub(crate) async fn put(from: &Path, to: &Path) -> Result<()> {
     if let Some(dir) = to.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
@@ -712,7 +712,7 @@ async fn put(from: &Path, to: &Path) -> Result<()> {
 /// Downloads a CurseForge file to `dest`. A file its author keeps off other
 /// apps has no download link and fails with CF_BLOCKED: it is downloaded on
 /// CurseForge's site instead (see manual.rs).
-async fn obtain(st: &AppState, task: &Task, file: &Value, dest: &Path) -> Result<()> {
+pub(crate) async fn obtain(st: &AppState, task: &Task, file: &Value, dest: &Path) -> Result<()> {
     let name = file_name(file)?;
     let Some(url) = file["downloadUrl"].as_str() else { bail!("CF_BLOCKED") };
     task.stage(&format!("download:{name}"));
@@ -849,7 +849,7 @@ pub fn is_pack(path: &Path) -> bool {
     ok && serde_json::from_str::<Value>(&s).is_ok_and(|m| m["manifestType"] == "minecraftModpack" || m["minecraft"].is_object())
 }
 
-async fn post(st: &AppState, path: &str, body: Value) -> Result<Value> {
+pub(crate) async fn post(st: &AppState, path: &str, body: Value) -> Result<Value> {
     let resp = st.http.post(format!("{API}{path}")).header("x-api-key", key(st).await?).json(&body).send().await?;
     match resp.status().as_u16() {
         200..=299 => Ok(resp.json().await?),
@@ -1264,6 +1264,7 @@ pub async fn install_content(app: &AppHandle, st: &AppState, instance_id: &str, 
             icon_url: project["logo"]["thumbnailUrl"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
             sha1: sha1_of(&file).unwrap_or_default(),
             cf_id: Some(mod_id),
+            cf_file: file["id"].as_u64(),
             ..Default::default()
         },
     );
@@ -1467,6 +1468,27 @@ mod export_tests {
             let bytes = http.get(url).send().await.unwrap().bytes().await.unwrap();
             println!("{} {} {}", f["fileName"], f["fileFingerprint"], fingerprint(&bytes));
             assert_eq!(f["fileFingerprint"].as_u64().unwrap() as u32, fingerprint(&bytes));
+        }
+    }
+
+    /// The newest file the update check picks from latestFilesIndexes really is
+    /// for that version and loader; run by hand with --ignored.
+    #[tokio::test]
+    #[ignore]
+    async fn live_update_pick() {
+        let key: Vec<u8> = EMBEDDED_KEY.iter().enumerate().map(|(i, b)| b ^ mask(i)).collect();
+        let key = String::from_utf8(key).unwrap();
+        let http = reqwest::Client::new();
+        // Mouse Tweaks
+        let r: Value = http.post(format!("{API}/mods")).header("x-api-key", &key).json(&json!({ "modIds": [60089], "filterPcOnly": false })).send().await.unwrap().json().await.unwrap();
+        let idx = r["data"][0]["latestFilesIndexes"].as_array().unwrap();
+        for (mc, loader) in [("1.20.1", "forge"), ("1.20.1", "fabric"), ("1.21.1", "neoforge")] {
+            let fid = crate::cfupdate::best_file(idx, mc, loader, true).unwrap();
+            let f: Value = http.post(format!("{API}/mods/files")).header("x-api-key", &key).json(&json!({ "fileIds": [fid] })).send().await.unwrap().json().await.unwrap();
+            let f = &f["data"][0];
+            let vs: Vec<String> = f["gameVersions"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_lowercase()).collect();
+            println!("{mc} {loader} -> {fid} {} {:?}", f["displayName"], vs);
+            assert!(vs.contains(&mc.to_string()) && vs.contains(&loader.to_string()));
         }
     }
 

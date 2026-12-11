@@ -73,16 +73,20 @@ export function ContentTab({ inst, onAdd }: { inst: Instance; onAdd: (k: Content
       toast("ok", t("instance.updated", { n }));
       setUpdates((prev) => {
         if (!prev) return prev;
+        // fewer than asked (a file to download by hand was skipped): check again to see which
+        if (n < (files.length || prev.size)) return null;
         const next = new Map(prev);
         if (files.length) files.forEach((f) => next.delete(f));
         else next.clear();
         return next;
       });
-      load();
     } catch (e) {
       fail(e);
+      // some may have been updated before the failure
+      setUpdates(null);
     } finally {
       setUpdating(false);
+      load();
     }
   };
 
